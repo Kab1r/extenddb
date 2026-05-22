@@ -19,7 +19,7 @@ use aws_sdk_dynamodb_server::model::{AttributeName, KeySchema};
 /// Used at the validator boundary so that the existing internal helpers
 /// (`item_size_bytes`, `validate_item_keys`, etc.) keep their `&Item` signatures
 /// and engine/storage code is not affected.
-fn wire_map_to_item(map: &HashMap<AttributeName, AttributeValue>) -> Item {
+pub(crate) fn wire_map_to_item(map: &HashMap<AttributeName, AttributeValue>) -> Item {
     map.iter()
         .map(|(k, v)| (k.as_str().to_owned(), v.clone()))
         .collect()
@@ -941,7 +941,7 @@ mod tests {
         WireKeySchema::try_from(elements).unwrap()
     }
 
-    fn make_table_arn(name: &str) -> aws_sdk_dynamodb_server::model::TableArn {
+    fn make_table_name(name: &str) -> aws_sdk_dynamodb_server::model::TableArn {
         aws_sdk_dynamodb_server::model::TableArn::try_from(name.to_owned()).unwrap()
     }
 
@@ -954,7 +954,7 @@ mod tests {
         attr_defs: Vec<AttributeDefinition>,
     ) -> CreateTableInput {
         CreateTableInput {
-            table_name: make_table_arn("TestTable"),
+            table_name: make_table_name("TestTable"),
             key_schema: Some(make_key_schema(key_schema)),
             attribute_definitions: Some(attr_defs),
             billing_mode: Some(BillingMode::PayPerRequest),
