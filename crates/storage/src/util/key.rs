@@ -35,16 +35,16 @@ pub fn composite_pk_to_text(
         .collect();
     if hash_elements.len() == 1 {
         let val = item
-            .get(&hash_elements[0].attribute_name)
+            .get(hash_elements[0].attribute_name.as_str())
             .ok_or_else(|| StorageError::Internal("missing partition key".to_owned()))?;
         return Ok(pk_to_text(val)?.into_owned());
     }
     let mut parts = Vec::with_capacity(hash_elements.len());
     for ks in &hash_elements {
-        let val = item.get(&ks.attribute_name).ok_or_else(|| {
+        let val = item.get(ks.attribute_name.as_str()).ok_or_else(|| {
             StorageError::Internal(format!(
                 "missing partition key attribute {}",
-                ks.attribute_name
+                ks.attribute_name.as_str()
             ))
         })?;
         parts.push(pk_to_text(val)?.into_owned());
@@ -65,7 +65,7 @@ pub fn parse_sk(
                 .map_err(|e| StorageError::Internal(format!("invalid numeric sort key: {e}")))?;
             Ok(SortKeyValue::N(d))
         }
-        (ScalarAttributeType::B, AttributeValue::B(b)) => Ok(SortKeyValue::B(b.clone())),
+        (ScalarAttributeType::B, AttributeValue::B(b)) => Ok(SortKeyValue::B(b.as_ref().to_vec())),
         _ => Err(StorageError::Internal("sort key type mismatch".to_owned())),
     }
 }
@@ -78,7 +78,7 @@ pub fn pk_to_text(value: &AttributeValue) -> Result<Cow<'_, str>, StorageError> 
     match value {
         AttributeValue::S(s) => Ok(Cow::Borrowed(s)),
         AttributeValue::N(n) => Ok(Cow::Borrowed(n)),
-        AttributeValue::B(b) => Ok(Cow::Owned(BASE64.encode(b))),
+        AttributeValue::B(b) => Ok(Cow::Owned(BASE64.encode(b.as_ref()))),
         _ => Err(StorageError::Internal(
             "partition key must be S, N, or B".to_owned(),
         )),
@@ -122,7 +122,7 @@ pub fn sk_info<'a>(
     let attr_def = attr_defs
         .iter()
         .find(|ad| ad.attribute_name == sk_element.attribute_name)?;
-    Some((&sk_element.attribute_name, attr_def.attribute_type))
+    Some((sk_element.attribute_name.as_str(), attr_def.attribute_type.clone()))
 }
 
 /// Encode multiple string parts into a single netstring-encoded composite key.
