@@ -71,7 +71,6 @@ use std::sync::Arc;
 use extenddb_core::error::DynamoDbError;
 use extenddb_core::limits::LimitsConfig;
 
-
 /// Convert a `StorageError` into a sanitized `DynamoDbError`, logging internal details.
 ///
 /// Use this for storage calls that don't go through `storage_err_to_dynamo`
@@ -118,6 +117,7 @@ pub(crate) fn validate_enum_fields(
     );
     Err(DynamoDbError::ValidationException(msg))
 }
+
 /// Context passed to every operation handler.
 /// Fix #9: region and `account_id` use Arc<str> to avoid per-request cloning.
 ///
@@ -164,5 +164,3 @@ impl OperationContext {
             .await
     }
 }
-
-
