@@ -10,6 +10,164 @@ use serde::{Deserialize, Serialize};
 
 use super::{AttributeDefinition, BillingMode, GsiInput, KeySchemaElement, ProvisionedThroughput};
 
+// ---------------------------------------------------------------------------
+// Private mirror types used for manual Deserialize impls below.
+//
+// The generated `AttributeDefinition`, `KeySchemaElement`, `BillingMode`,
+// `ProvisionedThroughput`, and `GlobalSecondaryIndex` don't derive serde.
+// We parse the JSON into these local mirrors (which do), then convert into
+// the generated types so that the rest of the codebase (and the engine) can
+// work with the canonical wire types.
+// ---------------------------------------------------------------------------
+
+mod raw {
+    use serde::Deserialize;
+
+    #[derive(Deserialize)]
+    pub struct AttributeDefinition {
+        #[serde(rename = "AttributeName")]
+        pub attribute_name: String,
+        #[serde(rename = "AttributeType")]
+        pub attribute_type: String,
+    }
+
+    #[derive(Deserialize)]
+    pub struct KeySchemaElement {
+        #[serde(rename = "AttributeName")]
+        pub attribute_name: String,
+        #[serde(rename = "KeyType")]
+        pub key_type: String,
+    }
+
+    #[derive(Deserialize)]
+    pub struct ProvisionedThroughput {
+        #[serde(rename = "ReadCapacityUnits")]
+        pub read_capacity_units: i64,
+        #[serde(rename = "WriteCapacityUnits")]
+        pub write_capacity_units: i64,
+    }
+
+    #[derive(Deserialize)]
+    pub struct Projection {
+        #[serde(rename = "ProjectionType")]
+        pub projection_type: Option<String>,
+        #[serde(rename = "NonKeyAttributes")]
+        pub non_key_attributes: Option<Vec<String>>,
+    }
+
+    #[derive(Deserialize)]
+    pub struct GlobalSecondaryIndex {
+        #[serde(rename = "IndexName")]
+        pub index_name: String,
+        #[serde(rename = "KeySchema")]
+        pub key_schema: Vec<KeySchemaElement>,
+        #[serde(rename = "Projection")]
+        pub projection: Projection,
+        #[serde(rename = "ProvisionedThroughput")]
+        pub provisioned_throughput: Option<ProvisionedThroughput>,
+    }
+
+    #[derive(Deserialize)]
+    pub struct TableCreationParameters {
+        #[serde(rename = "TableName")]
+        pub table_name: String,
+        #[serde(rename = "AttributeDefinitions")]
+        pub attribute_definitions: Vec<AttributeDefinition>,
+        #[serde(rename = "KeySchema")]
+        pub key_schema: Vec<KeySchemaElement>,
+        #[serde(rename = "BillingMode")]
+        pub billing_mode: Option<String>,
+        #[serde(rename = "ProvisionedThroughput")]
+        pub provisioned_throughput: Option<ProvisionedThroughput>,
+        #[serde(rename = "GlobalSecondaryIndexes")]
+        pub global_secondary_indexes: Option<Vec<GlobalSecondaryIndex>>,
+    }
+}
+
+fn convert_attribute_definition(raw: raw::AttributeDefinition) -> Result<AttributeDefinition, String> {
+    use aws_sdk_dynamodb_server::model::{KeySchemaAttributeName, ScalarAttributeType};
+    let attribute_name = KeySchemaAttributeName::try_from(raw.attribute_name.clone())
+        .map_err(|e| format!("invalid AttributeName '{}': {e}", raw.attribute_name))?;
+    let attribute_type = ScalarAttributeType::try_from(raw.attribute_type.as_str())
+        .map_err(|_| format!("invalid AttributeType '{}'", raw.attribute_type))?;
+    Ok(AttributeDefinition { attribute_name, attribute_type })
+}
+
+fn convert_key_schema_element(raw: raw::KeySchemaElement) -> Result<KeySchemaElement, String> {
+    use aws_sdk_dynamodb_server::model::{KeySchemaAttributeName, KeyType};
+    let attribute_name = KeySchemaAttributeName::try_from(raw.attribute_name.clone())
+        .map_err(|e| format!("invalid AttributeName '{}': {e}", raw.attribute_name))?;
+    let key_type = KeyType::try_from(raw.key_type.as_str())
+        .map_err(|_| format!("invalid KeyType '{}'", raw.key_type))?;
+    Ok(KeySchemaElement { attribute_name, key_type })
+}
+
+fn convert_provisioned_throughput(raw: raw::ProvisionedThroughput) -> Result<ProvisionedThroughput, String> {
+    use aws_sdk_dynamodb_server::model::PositiveLongObject;
+    let read_capacity_units = PositiveLongObject::try_from(raw.read_capacity_units)
+        .map_err(|e| format!("invalid ReadCapacityUnits {}: {e}", raw.read_capacity_units))?;
+    let write_capacity_units = PositiveLongObject::try_from(raw.write_capacity_units)
+        .map_err(|e| format!("invalid WriteCapacityUnits {}: {e}", raw.write_capacity_units))?;
+    Ok(ProvisionedThroughput { read_capacity_units, write_capacity_units })
+}
+
+fn convert_gsi(raw: raw::GlobalSecondaryIndex) -> Result<GsiInput, String> {
+    use aws_sdk_dynamodb_server::model::{
+        IndexName, KeySchema, NonKeyAttributeName, NonKeyAttributeNameList, Projection,
+        ProjectionType,
+    };
+    let index_name = IndexName::try_from(raw.index_name.clone())
+        .map_err(|e| format!("invalid IndexName '{}': {e}", raw.index_name))?;
+    let key_schema_elems: Result<Vec<KeySchemaElement>, String> = raw
+        .key_schema
+        .into_iter()
+        .map(convert_key_schema_element)
+        .collect();
+    let key_schema = KeySchema::try_from(key_schema_elems?)
+        .map_err(|e| format!("invalid KeySchema: {e}"))?;
+    let projection_type = raw
+        .projection
+        .projection_type
+        .map(|s| {
+            ProjectionType::try_from(s.as_str())
+                .map_err(|_| format!("invalid ProjectionType '{s}'"))
+        })
+        .transpose()?;
+    let non_key_attributes = raw
+        .projection
+        .non_key_attributes
+        .map(|names| {
+            let converted: Result<Vec<NonKeyAttributeName>, String> = names
+                .into_iter()
+                .map(|n| {
+                    NonKeyAttributeName::try_from(n.clone())
+                        .map_err(|e| format!("invalid NonKeyAttribute '{n}': {e}"))
+                })
+                .collect();
+            converted.and_then(|v| {
+                NonKeyAttributeNameList::try_from(v)
+                    .map_err(|e| format!("invalid NonKeyAttributeNameList: {e}"))
+            })
+        })
+        .transpose()?;
+    let projection = Projection {
+        projection_type,
+        non_key_attributes,
+    };
+    let provisioned_throughput = raw
+        .provisioned_throughput
+        .map(convert_provisioned_throughput)
+        .transpose()?;
+    Ok(GsiInput {
+        index_name,
+        key_schema,
+        projection,
+        provisioned_throughput,
+        on_demand_throughput: None,
+        warm_throughput: None,
+    })
+}
+
 /// Input format for import operations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum InputFormat {
@@ -69,32 +227,171 @@ pub struct FileSource {
 }
 
 /// Table creation parameters for import.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+///
+/// Both `Serialize` and `Deserialize` are implemented manually via the
+/// `raw::*` mirror types in this module, because the embedded generated
+/// types (`AttributeDefinition`, `KeySchemaElement`, `BillingMode`,
+/// `ProvisionedThroughput`, `GlobalSecondaryIndex`) don't derive serde.
+#[derive(Debug, Clone)]
 pub struct TableCreationParameters {
     /// Table name.
-    #[serde(rename = "TableName")]
     pub table_name: String,
     /// Attribute definitions.
-    #[serde(rename = "AttributeDefinitions")]
     pub attribute_definitions: Vec<AttributeDefinition>,
     /// Key schema.
-    #[serde(rename = "KeySchema")]
     pub key_schema: Vec<KeySchemaElement>,
     /// Billing mode.
-    #[serde(rename = "BillingMode", skip_serializing_if = "Option::is_none")]
     pub billing_mode: Option<BillingMode>,
     /// Provisioned throughput.
-    #[serde(
-        rename = "ProvisionedThroughput",
-        skip_serializing_if = "Option::is_none"
-    )]
     pub provisioned_throughput: Option<ProvisionedThroughput>,
     /// Global secondary indexes.
-    #[serde(
-        rename = "GlobalSecondaryIndexes",
-        skip_serializing_if = "Option::is_none"
-    )]
     pub global_secondary_indexes: Option<Vec<GsiInput>>,
+}
+
+impl Serialize for TableCreationParameters {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        // Count how many fields we'll emit (always: TableName, AttributeDefinitions, KeySchema;
+        // conditionally: BillingMode, ProvisionedThroughput, GlobalSecondaryIndexes).
+        let field_count = 3
+            + usize::from(self.billing_mode.is_some())
+            + usize::from(self.provisioned_throughput.is_some())
+            + usize::from(self.global_secondary_indexes.is_some());
+
+        let mut map = serializer.serialize_map(Some(field_count))?;
+
+        map.serialize_entry("TableName", &self.table_name)?;
+
+        // AttributeDefinitions — each AttributeDefinition { attribute_name: KeySchemaAttributeName, attribute_type: ScalarAttributeType }
+        let attr_defs: Vec<serde_json::Value> = self
+            .attribute_definitions
+            .iter()
+            .map(|ad| {
+                serde_json::json!({
+                    "AttributeName": ad.attribute_name.as_str(),
+                    "AttributeType": ad.attribute_type.as_str(),
+                })
+            })
+            .collect();
+        map.serialize_entry("AttributeDefinitions", &attr_defs)?;
+
+        // KeySchema — each KeySchemaElement { attribute_name: KeySchemaAttributeName, key_type: KeyType }
+        let key_schema: Vec<serde_json::Value> = self
+            .key_schema
+            .iter()
+            .map(|ks| {
+                serde_json::json!({
+                    "AttributeName": ks.attribute_name.as_str(),
+                    "KeyType": ks.key_type.as_str(),
+                })
+            })
+            .collect();
+        map.serialize_entry("KeySchema", &key_schema)?;
+
+        if let Some(ref bm) = self.billing_mode {
+            map.serialize_entry("BillingMode", bm.as_str())?;
+        }
+
+        if let Some(ref pt) = self.provisioned_throughput {
+            let pt_val = serde_json::json!({
+                "ReadCapacityUnits": pt.read_capacity_units.inner(),
+                "WriteCapacityUnits": pt.write_capacity_units.inner(),
+            });
+            map.serialize_entry("ProvisionedThroughput", &pt_val)?;
+        }
+
+        if let Some(ref gsis) = self.global_secondary_indexes {
+            let gsis_val: Vec<serde_json::Value> = gsis
+                .iter()
+                .map(|gsi| {
+                    let ks: Vec<serde_json::Value> = gsi
+                        .key_schema
+                        .inner()
+                        .iter()
+                        .map(|ks| {
+                            serde_json::json!({
+                                "AttributeName": ks.attribute_name.as_str(),
+                                "KeyType": ks.key_type.as_str(),
+                            })
+                        })
+                        .collect();
+                    let mut proj = serde_json::json!({});
+                    if let Some(ref pt) = gsi.projection.projection_type {
+                        proj["ProjectionType"] = serde_json::Value::String(pt.as_str().to_owned());
+                    }
+                    if let Some(ref nka) = gsi.projection.non_key_attributes {
+                        let names: Vec<&str> = nka.inner().iter().map(|n| n.as_str()).collect();
+                        proj["NonKeyAttributes"] = serde_json::to_value(names).unwrap_or_default();
+                    }
+                    let mut gsi_val = serde_json::json!({
+                        "IndexName": gsi.index_name.as_str(),
+                        "KeySchema": ks,
+                        "Projection": proj,
+                    });
+                    if let Some(ref pt) = gsi.provisioned_throughput {
+                        gsi_val["ProvisionedThroughput"] = serde_json::json!({
+                            "ReadCapacityUnits": pt.read_capacity_units.inner(),
+                            "WriteCapacityUnits": pt.write_capacity_units.inner(),
+                        });
+                    }
+                    gsi_val
+                })
+                .collect();
+            map.serialize_entry("GlobalSecondaryIndexes", &gsis_val)?;
+        }
+
+        map.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for TableCreationParameters {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = raw::TableCreationParameters::deserialize(deserializer)?;
+
+        let attribute_definitions: Vec<AttributeDefinition> = raw
+            .attribute_definitions
+            .into_iter()
+            .map(convert_attribute_definition)
+            .collect::<Result<_, _>>()
+            .map_err(serde::de::Error::custom)?;
+
+        let key_schema: Vec<KeySchemaElement> = raw
+            .key_schema
+            .into_iter()
+            .map(convert_key_schema_element)
+            .collect::<Result<_, _>>()
+            .map_err(serde::de::Error::custom)?;
+
+        let billing_mode = raw
+            .billing_mode
+            .map(|s| {
+                BillingMode::try_from(s.as_str())
+                    .map_err(|_| format!("invalid BillingMode '{s}'"))
+            })
+            .transpose()
+            .map_err(serde::de::Error::custom)?;
+
+        let provisioned_throughput = raw
+            .provisioned_throughput
+            .map(convert_provisioned_throughput)
+            .transpose()
+            .map_err(serde::de::Error::custom)?;
+
+        let global_secondary_indexes = raw
+            .global_secondary_indexes
+            .map(|gsis| gsis.into_iter().map(convert_gsi).collect::<Result<Vec<_>, _>>())
+            .transpose()
+            .map_err(serde::de::Error::custom)?;
+
+        Ok(TableCreationParameters {
+            table_name: raw.table_name,
+            attribute_definitions,
+            key_schema,
+            billing_mode,
+            provisioned_throughput,
+            global_secondary_indexes,
+        })
+    }
 }
 
 /// Input for `ImportTable`.

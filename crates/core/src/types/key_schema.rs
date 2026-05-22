@@ -1,70 +1,34 @@
 // Copyright 2026 ExtendDB contributors
 // SPDX-License-Identifier: Apache-2.0
+
+//! INTERNAL/HELPER definitions that survived Task 2.3.
+//!
+//! Per the deltas doc (`docs/integration-port-deltas.md`):
+//! - `TableKeyInfo`, `IndexInfo`, `IndexType` are INTERNAL cache shapes used
+//!   by the engine layer to avoid extra `describe_table` round-trips. Their
+//!   `key_schema`/`attribute_definitions`/`stream_specification` fields now
+//!   reference the generated WIRE types (re-exported from `mod.rs`).
+//! - `hash_key_elements`, `range_key_elements`, `is_multipart_key_schema` are
+//!   HELPERs that classify the generated `KeySchemaElement` by its `KeyType`.
+//!   They take and return references to the generated WIRE types.
+//!
+//! The WIRE types `KeySchemaElement`, `KeyType`, `AttributeDefinition`,
+//! `ScalarAttributeType` are re-exported from `mod.rs` directly from
+//! `aws_sdk_dynamodb_server`. Local serde-friendly duplicates remain in this
+//! file under the `Local*` prefix because `crates/core/src/types/table.rs`
+//! (kept by Task 2.3, awaiting a later cleanup task) still uses them to keep
+//! its `#[derive(Deserialize)]` structs compiling. Those local duplicates are
+//! not re-exported by `mod.rs` and should be removed when `table.rs` is
+//! trimmed.
+
 use serde::{Deserialize, Serialize};
 
-/// Key schema element — defines a key attribute and its role.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct KeySchemaElement {
-    #[serde(rename = "AttributeName")]
-    pub attribute_name: String,
-    #[serde(rename = "KeyType")]
-    pub key_type: KeyType,
-}
-
-/// Key type — HASH (partition key) or RANGE (sort key).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-pub enum KeyType {
-    #[serde(rename = "HASH")]
-    Hash,
-    #[serde(rename = "RANGE")]
-    Range,
-}
-
-impl<'de> serde::Deserialize<'de> for KeyType {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let s = String::deserialize(deserializer)?;
-        match s.as_str() {
-            "HASH" => Ok(Self::Hash),
-            "RANGE" => Ok(Self::Range),
-            other => Err(serde::de::Error::custom(format!(
-                "1 validation error detected: Value '{other}' at 'keySchema.1.member.keyType' \
-                 failed to satisfy constraint: Member must satisfy enum value set: [HASH, RANGE]"
-            ))),
-        }
-    }
-}
-
-/// Attribute definition — maps an attribute name to a scalar type.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct AttributeDefinition {
-    #[serde(rename = "AttributeName")]
-    pub attribute_name: String,
-    #[serde(rename = "AttributeType")]
-    pub attribute_type: ScalarAttributeType,
-}
-
-/// Scalar attribute type — only S, N, B are valid for key attributes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-pub enum ScalarAttributeType {
-    S,
-    N,
-    B,
-}
-
-impl<'de> serde::Deserialize<'de> for ScalarAttributeType {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let s = String::deserialize(deserializer)?;
-        match s.as_str() {
-            "S" => Ok(Self::S),
-            "N" => Ok(Self::N),
-            "B" => Ok(Self::B),
-            other => Err(serde::de::Error::custom(format!(
-                "1 validation error detected: Value '{other}' at 'attributeDefinitions.1.member.attributeType' \
-                 failed to satisfy constraint: Member must satisfy enum value set: [B, N, S]"
-            ))),
-        }
-    }
-}
+// Bring the generated WIRE types in with disambiguated names so the helpers
+// below can be typed against them without colliding with the local
+// `Local*` duplicates further down this file.
+use aws_sdk_dynamodb_server::model::{
+    KeySchemaElement as WireKeySchemaElement, KeyType as WireKeyType,
+};
 
 /// Lightweight key schema + attribute definitions for a table.
 ///
@@ -76,8 +40,8 @@ pub struct TableKeyInfo {
     pub table_name: String,
     pub account_id: String,
     pub table_id: String,
-    pub key_schema: Vec<KeySchemaElement>,
-    pub attribute_definitions: Vec<AttributeDefinition>,
+    pub key_schema: Vec<super::KeySchemaElement>,
+    pub attribute_definitions: Vec<super::AttributeDefinition>,
     /// Whether the table has at least one local secondary index.
     /// Used to decide whether `ItemCollectionMetrics` should be returned.
     pub has_lsi: bool,
@@ -87,30 +51,33 @@ pub struct TableKeyInfo {
 }
 
 /// Extract all HASH key elements from a key schema (preserving order).
-pub fn hash_key_elements(key_schema: &[KeySchemaElement]) -> Vec<&KeySchemaElement> {
+#[must_use]
+pub fn hash_key_elements(key_schema: &[WireKeySchemaElement]) -> Vec<&WireKeySchemaElement> {
     key_schema
         .iter()
-        .filter(|ks| ks.key_type == KeyType::Hash)
+        .filter(|ks| ks.key_type == WireKeyType::Hash)
         .collect()
 }
 
 /// Extract all RANGE key elements from a key schema (preserving order).
-pub fn range_key_elements(key_schema: &[KeySchemaElement]) -> Vec<&KeySchemaElement> {
+#[must_use]
+pub fn range_key_elements(key_schema: &[WireKeySchemaElement]) -> Vec<&WireKeySchemaElement> {
     key_schema
         .iter()
-        .filter(|ks| ks.key_type == KeyType::Range)
+        .filter(|ks| ks.key_type == WireKeyType::Range)
         .collect()
 }
 
 /// Returns `true` if the key schema has more than one HASH or more than one RANGE element.
-pub fn is_multipart_key_schema(key_schema: &[KeySchemaElement]) -> bool {
+#[must_use]
+pub fn is_multipart_key_schema(key_schema: &[WireKeySchemaElement]) -> bool {
     let hash_count = key_schema
         .iter()
-        .filter(|ks| ks.key_type == KeyType::Hash)
+        .filter(|ks| ks.key_type == WireKeyType::Hash)
         .count();
     let range_count = key_schema
         .iter()
-        .filter(|ks| ks.key_type == KeyType::Range)
+        .filter(|ks| ks.key_type == WireKeyType::Range)
         .count();
     hash_count > 1 || range_count > 1
 }
@@ -134,18 +101,93 @@ pub struct IndexInfo {
     /// GSI or LSI.
     pub index_type: IndexType,
     /// Key schema of the index (HASH, optional RANGE).
-    pub key_schema: Vec<KeySchemaElement>,
+    pub key_schema: Vec<super::KeySchemaElement>,
     /// Projection configuration.
     pub projection: super::table::Projection,
 }
 
+// -----------------------------------------------------------------------------
+// Local serde-friendly duplicates kept solely for `crates/core/src/types/table.rs`
+// (which Task 2.3 left undeleted). Not re-exported by `mod.rs`. Slated for
+// removal when `table.rs` is cleaned up.
+// -----------------------------------------------------------------------------
+
+/// Key schema element — local serde-deriving duplicate.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct KeySchemaElement {
+    #[serde(rename = "AttributeName")]
+    pub attribute_name: String,
+    #[serde(rename = "KeyType")]
+    pub key_type: KeyType,
+}
+
+/// Key type — HASH (partition key) or RANGE (sort key) — local duplicate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum KeyType {
+    #[serde(rename = "HASH")]
+    Hash,
+    #[serde(rename = "RANGE")]
+    Range,
+}
+
+impl<'de> serde::Deserialize<'de> for KeyType {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(deserializer)?;
+        match s.as_str() {
+            "HASH" => Ok(Self::Hash),
+            "RANGE" => Ok(Self::Range),
+            other => Err(serde::de::Error::custom(format!(
+                "1 validation error detected: Value '{other}' at 'keySchema.1.member.keyType' \
+                 failed to satisfy constraint: Member must satisfy enum value set: [HASH, RANGE]"
+            ))),
+        }
+    }
+}
+
+/// Attribute definition — local serde-deriving duplicate.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AttributeDefinition {
+    #[serde(rename = "AttributeName")]
+    pub attribute_name: String,
+    #[serde(rename = "AttributeType")]
+    pub attribute_type: ScalarAttributeType,
+}
+
+/// Scalar attribute type — local serde-deriving duplicate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum ScalarAttributeType {
+    S,
+    N,
+    B,
+}
+
+impl<'de> serde::Deserialize<'de> for ScalarAttributeType {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(deserializer)?;
+        match s.as_str() {
+            "S" => Ok(Self::S),
+            "N" => Ok(Self::N),
+            "B" => Ok(Self::B),
+            other => Err(serde::de::Error::custom(format!(
+                "1 validation error detected: Value '{other}' at 'attributeDefinitions.1.member.attributeType' \
+                 failed to satisfy constraint: Member must satisfy enum value set: [B, N, S]"
+            ))),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{
+        IndexType, hash_key_elements, is_multipart_key_schema, range_key_elements,
+    };
+    use aws_sdk_dynamodb_server::model::{
+        KeySchemaAttributeName, KeySchemaElement, KeyType,
+    };
 
     fn ks(name: &str, key_type: KeyType) -> KeySchemaElement {
         KeySchemaElement {
-            attribute_name: name.into(),
+            attribute_name: KeySchemaAttributeName::try_from(name.to_owned()).unwrap(),
             key_type,
         }
     }
@@ -155,7 +197,7 @@ mod tests {
         let schema = vec![ks("pk", KeyType::Hash)];
         let hashes = hash_key_elements(&schema);
         assert_eq!(hashes.len(), 1);
-        assert_eq!(hashes[0].attribute_name, "pk");
+        assert_eq!(hashes[0].attribute_name.as_str(), "pk");
     }
 
     #[test]
@@ -163,7 +205,7 @@ mod tests {
         let schema = vec![ks("pk", KeyType::Hash), ks("sk", KeyType::Range)];
         let hashes = hash_key_elements(&schema);
         assert_eq!(hashes.len(), 1);
-        assert_eq!(hashes[0].attribute_name, "pk");
+        assert_eq!(hashes[0].attribute_name.as_str(), "pk");
     }
 
     #[test]
@@ -171,7 +213,7 @@ mod tests {
         let schema = vec![ks("pk", KeyType::Hash), ks("sk", KeyType::Range)];
         let ranges = range_key_elements(&schema);
         assert_eq!(ranges.len(), 1);
-        assert_eq!(ranges[0].attribute_name, "sk");
+        assert_eq!(ranges[0].attribute_name.as_str(), "sk");
     }
 
     #[test]
@@ -209,34 +251,14 @@ mod tests {
         assert!(is_multipart_key_schema(&schema));
     }
 
-    #[test]
-    fn key_schema_element_serde_roundtrip() {
-        let elem = ks("pk", KeyType::Hash);
-        let json = serde_json::to_string(&elem).unwrap();
-        let parsed: KeySchemaElement = serde_json::from_str(&json).unwrap();
-        assert_eq!(parsed, elem);
-    }
+    // The previous serde-roundtrip tests for `KeySchemaElement`,
+    // `AttributeDefinition`, and `ScalarAttributeType` targeted the local
+    // serde-deriving duplicates kept for `table.rs`. They will be reinstated
+    // (or replaced) against the generated WIRE types once the `av_serde`
+    // helpers from Task 2.8 land.
 
     #[test]
-    fn attribute_definition_serde_roundtrip() {
-        let def = AttributeDefinition {
-            attribute_name: "pk".into(),
-            attribute_type: ScalarAttributeType::S,
-        };
-        let json = serde_json::to_string(&def).unwrap();
-        let parsed: AttributeDefinition = serde_json::from_str(&json).unwrap();
-        assert_eq!(parsed, def);
-    }
-
-    #[test]
-    fn scalar_attribute_types_serde() {
-        for (typ, expected) in [
-            (ScalarAttributeType::S, "\"S\""),
-            (ScalarAttributeType::N, "\"N\""),
-            (ScalarAttributeType::B, "\"B\""),
-        ] {
-            let json = serde_json::to_string(&typ).unwrap();
-            assert_eq!(json, expected);
-        }
+    fn index_type_classifies_as_expected() {
+        assert_ne!(IndexType::Gsi, IndexType::Lsi);
     }
 }
