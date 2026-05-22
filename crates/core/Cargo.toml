@@ -15,3 +15,11 @@ base64 = { workspace = true }
 bigdecimal = { workspace = true }
 time = { workspace = true }
 uuid = { workspace = true }
+
+# Generated wire-shape types live in the AWS Community Server SDK crates.
+# After Phase 2, `crates/core/src/types/mod.rs` re-exports the wire shapes
+# (AttributeValue, GetItemInput, TableDescription, etc.) from these crates;
+# ExtendDB-internal abstractions (Item, TableKeyInfo, IndexInfo, …) stay
+# defined here. See `docs/integration-port-deltas.md`.
+aws-sdk-dynamodb-server = { workspace = true }
+aws-sdk-dynamodbstreams-server = { workspace = true }
