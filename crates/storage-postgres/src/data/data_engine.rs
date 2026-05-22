@@ -205,7 +205,7 @@ impl DataEngine for PostgresEngine {
                     Vec::new(),
                     condition.cloned(),
                     (*maps).clone(),
-                    *return_values_on_ccf,
+                    return_values_on_ccf.clone(),
                     stream.clone(),
                 ),
                 TransactWriteOp::Delete {
@@ -223,7 +223,7 @@ impl DataEngine for PostgresEngine {
                     Vec::new(),
                     condition.cloned(),
                     (*maps).clone(),
-                    *return_values_on_ccf,
+                    return_values_on_ccf.clone(),
                     stream.clone(),
                 ),
                 TransactWriteOp::Update {
@@ -242,7 +242,7 @@ impl DataEngine for PostgresEngine {
                     actions.to_vec(),
                     condition.cloned(),
                     (*maps).clone(),
-                    *return_values_on_ccf,
+                    return_values_on_ccf.clone(),
                     stream.clone(),
                 ),
                 TransactWriteOp::ConditionCheck {
@@ -259,7 +259,7 @@ impl DataEngine for PostgresEngine {
                     Vec::new(),
                     None,
                     (*maps).clone(),
-                    *return_values_on_ccf,
+                    return_values_on_ccf.clone(),
                     None,
                 ),
             })
@@ -288,7 +288,7 @@ impl DataEngine for PostgresEngine {
                                 item: item_or_key,
                                 condition: condition.as_ref(),
                                 maps,
-                                return_values_on_ccf: *rv,
+                                return_values_on_ccf: rv.clone(),
                                 stream: stream.clone(),
                             },
                             1 => TransactWriteOp::Delete {
@@ -296,7 +296,7 @@ impl DataEngine for PostgresEngine {
                                 key: item_or_key,
                                 condition: condition.as_ref(),
                                 maps,
-                                return_values_on_ccf: *rv,
+                                return_values_on_ccf: rv.clone(),
                                 stream: stream.clone(),
                             },
                             2 => TransactWriteOp::Update {
@@ -305,7 +305,7 @@ impl DataEngine for PostgresEngine {
                                 actions,
                                 condition: condition.as_ref(),
                                 maps,
-                                return_values_on_ccf: *rv,
+                                return_values_on_ccf: rv.clone(),
                                 stream: stream.clone(),
                             },
                             3 => TransactWriteOp::ConditionCheck {
@@ -313,7 +313,7 @@ impl DataEngine for PostgresEngine {
                                 key: item_or_key,
                                 condition: cond_check.as_ref().unwrap(),
                                 maps,
-                                return_values_on_ccf: *rv,
+                                return_values_on_ccf: rv.clone(),
                             },
                             _ => unreachable!(),
                         }

@@ -37,14 +37,19 @@ pub(crate) fn all_sort_key_info<'a>(
             attr_defs
                 .iter()
                 .find(|ad| ad.attribute_name == ks.attribute_name)
-                .map(|ad| (ks.attribute_name.as_str(), ad.attribute_type))
+                .map(|ad| (ks.attribute_name.as_str(), ad.attribute_type.clone()))
         })
         .collect()
 }
 
 /// Deserialize an `item_data` JSONB value into an `Item`.
 pub(crate) fn json_to_item(v: serde_json::Value) -> Result<Item, StorageError> {
-    serde_json::from_value(v).map_err(|e| StorageError::Internal(e.to_string()))
+    extenddb_core::types::item_from_json(v).map_err(|e| StorageError::Internal(e.to_string()))
+}
+
+/// Serialize an `Item` into a JSONB value for storage.
+pub(crate) fn item_to_json(item: &Item) -> serde_json::Value {
+    extenddb_core::types::item_to_json(item)
 }
 
 /// Bind a `SortKeyValue` to a positional parameter in a sqlx query and execute it.

@@ -3,9 +3,11 @@
 
 //! Helper types and methods for `TableEngine` operations.
 
+use aws_sdk_dynamodb_server::model::{IndexName, IndexStatus, StreamArn, TableId, TableName};
 use extenddb_core::types::{
     AttributeDefinition, BillingMode, BillingModeSummary, GsiDescription, KeySchemaElement,
     LsiDescription, Projection, ProvisionedThroughputDescription, TableDescription, TableStatus,
+    catalog_serde,
 };
 use extenddb_storage::error::StorageError;
 use extenddb_storage::util::{index_arn, stream_arn};
@@ -100,7 +102,7 @@ impl PostgresEngine {
 
                 let has_all_keys = index_key_schema
                     .iter()
-                    .all(|ks| item.contains_key(&ks.attribute_name));
+                    .all(|ks| item.contains_key(ks.attribute_name.as_str()));
                 if !has_all_keys {
                     continue;
                 }
@@ -183,88 +185,85 @@ impl PostgresEngine {
         let mut lsis: Vec<LsiDescription> = Vec::new();
 
         for idx in index_rows {
-            let ks = serde_json::from_value(idx.key_schema)
+            let ks = catalog_serde::key_schema_from_json(idx.key_schema)
                 .map_err(|e| StorageError::Internal(e.to_string()))?;
-            let proj = serde_json::from_value(idx.projection)
+            let proj = catalog_serde::projection_from_json(idx.projection)
                 .map_err(|e| StorageError::Internal(e.to_string()))?;
 
             if idx.index_type == "GSI" {
-                // F-1 fallback: old data may be stored as ProvisionedThroughput
-                // (missing NumberOfDecreasesToday). Try the canonical type first,
-                // then fall back to upgrading the old format.
+                // F-1: Deserialize ProvisionedThroughputDescription from stored JSON.
                 let pt: Option<ProvisionedThroughputDescription> = idx
                     .provisioned_throughput
-                    .map(|v| {
-                        serde_json::from_value::<ProvisionedThroughputDescription>(v.clone())
-                            .or_else(|_| {
-                                let old: extenddb_core::types::ProvisionedThroughput =
-                                    serde_json::from_value(v)?;
-                                Ok(ProvisionedThroughputDescription {
-                                    read_capacity_units: old.read_capacity_units,
-                                    write_capacity_units: old.write_capacity_units,
-                                    number_of_decreases_today: 0,
-                                    last_increase_date_time: None,
-                                    last_decrease_date_time: None,
-                                })
-                            })
-                    })
+                    .map(|v| catalog_serde::provisioned_throughput_description_from_json(v))
                     .transpose()
-                    .map_err(|e: serde_json::Error| StorageError::Internal(e.to_string()))?;
+                    .unwrap_or(None);
+
+                let index_name_val = IndexName::try_from(
+                    idx.index_name.clone()
+                ).ok();
+
+                let index_status_val = match idx.index_status.as_str() {
+                    "ACTIVE" => Some(IndexStatus::Active),
+                    "CREATING" => Some(IndexStatus::Creating),
+                    "UPDATING" => Some(IndexStatus::Updating),
+                    "DELETING" => Some(IndexStatus::Deleting),
+                    _ => None,
+                };
 
                 gsis.push(GsiDescription {
-                    index_name: idx.index_name.clone(),
-                    key_schema: ks,
-                    projection: proj,
-                    index_status: idx.index_status,
-                    provisioned_throughput: pt.or(Some(ProvisionedThroughputDescription {
-                        read_capacity_units: 0,
-                        write_capacity_units: 0,
-                        number_of_decreases_today: 0,
-                        last_increase_date_time: None,
-                        last_decrease_date_time: None,
-                    })),
-                    index_size_bytes: 0,
-                    item_count: 0,
-                    index_arn: index_arn(
+                    index_name: index_name_val,
+                    key_schema: Some(ks),
+                    projection: Some(proj),
+                    index_status: index_status_val,
+                    backfilling: None,
+                    provisioned_throughput: pt,
+                    index_size_bytes: Some(0),
+                    item_count: Some(0),
+                    index_arn: Some(index_arn(
                         &self.region,
                         account_id,
                         &row.table_name,
                         &idx.index_name,
-                    ),
+                    )),
+                    on_demand_throughput: None,
+                    warm_throughput: None,
                 });
             } else {
+                let index_name_val = IndexName::try_from(
+                    idx.index_name.clone()
+                ).ok();
                 lsis.push(LsiDescription {
-                    index_name: idx.index_name.clone(),
-                    key_schema: ks,
-                    projection: proj,
-                    index_size_bytes: 0,
-                    item_count: 0,
-                    index_arn: index_arn(
+                    index_name: index_name_val,
+                    key_schema: Some(ks),
+                    projection: Some(proj),
+                    index_size_bytes: Some(0),
+                    item_count: Some(0),
+                    index_arn: Some(index_arn(
                         &self.region,
                         account_id,
                         &row.table_name,
                         &idx.index_name,
-                    ),
+                    )),
                 });
             }
         }
 
-        let key_schema = serde_json::from_value(row.key_schema)
+        let key_schema = catalog_serde::key_schema_from_json(row.key_schema)
             .map_err(|e| StorageError::Internal(e.to_string()))?;
-        let attr_defs = serde_json::from_value(row.attribute_definitions)
+        let attr_defs = catalog_serde::vec_attribute_definition_from_json(row.attribute_definitions)
             .map_err(|e| StorageError::Internal(e.to_string()))?;
         let stream_spec = row
             .stream_specification
-            .map(serde_json::from_value)
+            .map(|v| catalog_serde::stream_specification_from_json(v))
             .transpose()
             .map_err(|e| StorageError::Internal(e.to_string()))?;
 
+        // Extract RCU/WCU from stored provisioned throughput JSON.
         let (rcu, wcu) = match &row.provisioned_throughput {
             Some(v) => {
-                let pt: extenddb_core::types::ProvisionedThroughput =
-                    serde_json::from_value(v.clone())
-                        .map_err(|e| StorageError::Internal(e.to_string()))?;
-                (pt.read_capacity_units, pt.write_capacity_units)
+                let rcu = v.get("ReadCapacityUnits").and_then(|r| r.as_i64()).unwrap_or(0);
+                let wcu = v.get("WriteCapacityUnits").and_then(|r| r.as_i64()).unwrap_or(0);
+                (rcu, wcu)
             }
             None => (0, 0),
         };
@@ -286,8 +285,10 @@ impl PostgresEngine {
 
         let billing_mode_summary = if row.billing_mode == "PAY_PER_REQUEST" {
             Some(BillingModeSummary {
-                billing_mode: BillingMode::PayPerRequest,
-                last_update_to_pay_per_request_date_time: Some(creation_epoch),
+                billing_mode: Some(BillingMode::PayPerRequest),
+                last_update_to_pay_per_request_date_time: Some(
+                    aws_smithy_types::DateTime::from_secs_f64(creation_epoch)
+                ),
             })
         } else {
             None
@@ -296,34 +297,53 @@ impl PostgresEngine {
         let latest_stream_arn = row
             .stream_label
             .as_ref()
-            .map(|label| stream_arn(&self.region, account_id, &row.table_name, label));
+            .map(|label| {
+                let arn = stream_arn(&self.region, account_id, &row.table_name, label);
+                StreamArn::try_from(arn).ok()
+            })
+            .flatten();
+
+        let provisioned_throughput_desc = catalog_serde::provisioned_throughput_description_from_json(
+            serde_json::json!({
+                "ReadCapacityUnits": rcu,
+                "WriteCapacityUnits": wcu,
+                "NumberOfDecreasesToday": 0
+            })
+        ).ok();
+
+        let table_name_desc = TableName::try_from(row.table_name.clone()).ok();
+        let table_id_desc = TableId::try_from(row.table_id.clone()).ok();
 
         Ok(TableDescription {
-            table_name: row.table_name,
-            key_schema,
-            attribute_definitions: attr_defs,
-            table_status,
-            creation_date_time: creation_epoch,
-            table_size_bytes: row.table_size_bytes,
-            item_count: row.item_count,
-            table_arn: row.table_arn,
-            table_id: row.table_id,
-            provisioned_throughput: ProvisionedThroughputDescription {
-                read_capacity_units: rcu,
-                write_capacity_units: wcu,
-                number_of_decreases_today: 0,
-                last_increase_date_time: None,
-                last_decrease_date_time: None,
-            },
+            table_name: table_name_desc,
+            key_schema: Some(key_schema),
+            attribute_definitions: Some(attr_defs),
+            table_status: Some(table_status),
+            creation_date_time: Some(aws_smithy_types::DateTime::from_secs_f64(creation_epoch)),
+            table_size_bytes: Some(row.table_size_bytes),
+            item_count: Some(row.item_count),
+            table_arn: Some(row.table_arn),
+            table_id: table_id_desc,
+            provisioned_throughput: provisioned_throughput_desc,
             billing_mode_summary,
             global_secondary_indexes: if gsis.is_empty() { None } else { Some(gsis) },
             local_secondary_indexes: if lsis.is_empty() { None } else { Some(lsis) },
             stream_specification: stream_spec,
             latest_stream_arn,
             latest_stream_label: row.stream_label,
-            deletion_protection_enabled: row.deletion_protection_enabled,
+            deletion_protection_enabled: Some(row.deletion_protection_enabled),
             sse_description: None,
             table_class_summary: None,
+            // Generated fields not used by ExtendDB:
+            global_table_version: None,
+            replicas: None,
+            global_table_witnesses: None,
+            global_table_settings_replication_mode: None,
+            restore_summary: None,
+            archival_summary: None,
+            on_demand_throughput: None,
+            warm_throughput: None,
+            multi_region_consistency: None,
         })
     }
 }

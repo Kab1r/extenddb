@@ -3,9 +3,10 @@
 
 //! `StreamEngine` trait implementation for `PostgresEngine`.
 
+use aws_sdk_dynamodb_server::model::KeyType as DdbKeyType;
 use extenddb_core::types::{
     SequenceNumberRange, Shard, StreamDescription, StreamRecord, StreamStatus, StreamSummary,
-    StreamViewType,
+    catalog_serde,
 };
 use extenddb_storage::StreamEngine;
 use extenddb_storage::error::StorageError;
@@ -91,8 +92,16 @@ impl StreamEngine for PostgresEngine {
         let shard_id = shard_id.to_string();
         let table_name = table_name.to_string();
         Box::pin(async move {
-            let record_json =
-                serde_json::to_value(&record).map_err(|e| StorageError::Internal(e.to_string()))?;
+            let record_json = catalog_serde::stream_record_to_json(&record);
+
+            // Extract sequence number and event name for indexed columns.
+            let sequence_number = record.dynamodb.as_ref()
+                .and_then(|d| d.sequence_number.as_ref())
+                .map(|s| s.as_str().to_owned())
+                .unwrap_or_default();
+            let event_name = record.event_name.as_ref()
+                .map(|e| format!("{e:?}"))
+                .unwrap_or_default();
 
             let table_id: String = sqlx::query_scalar(
                 "SELECT table_id FROM tables WHERE account_id = $1 AND table_name = $2",
@@ -107,10 +116,10 @@ impl StreamEngine for PostgresEngine {
                 "INSERT INTO stream_records (sequence_number, shard_id, table_id, event_name, record_data) \
                  VALUES ($1, $2, $3, $4, $5)",
             )
-            .bind(&record.dynamodb.sequence_number)
+            .bind(&sequence_number)
             .bind(&shard_id)
             .bind(&table_id)
-            .bind(format!("{:?}", record.event_name))
+            .bind(&event_name)
             .bind(&record_json)
             .execute(&self.data_pool)
             .await
@@ -156,11 +165,16 @@ impl StreamEngine for PostgresEngine {
             let records: Vec<StreamRecord> = rows
                 .into_iter()
                 .map(|(data,)| {
-                    serde_json::from_value(data).map_err(|e| StorageError::Internal(e.to_string()))
+                    catalog_serde::stream_record_from_json(data)
+                        .map_err(|e| StorageError::Internal(e.to_string()))
                 })
                 .collect::<Result<Vec<_>, _>>()?;
 
-            let last_seq = records.last().map(|r| r.dynamodb.sequence_number.clone());
+            let last_seq = records.last().and_then(|r| {
+                r.dynamodb.as_ref()
+                    .and_then(|d| d.sequence_number.as_ref())
+                    .map(|s| s.as_str().to_owned())
+            });
             Ok((records, last_seq))
         })
     }
@@ -171,11 +185,11 @@ impl StreamEngine for PostgresEngine {
         input: &extenddb_core::types::DescribeStreamInput,
     ) -> BoxFuture<'_, Result<StreamDescription, StorageError>> {
         let account_id = account_id.to_string();
-        let stream_arn = input.stream_arn.clone();
-        let limit = input.limit;
+        let stream_arn_str = input.stream_arn.as_str().to_owned();
+        let limit_val = input.limit.as_ref().map(|l| *l.inner()).unwrap_or(100);
         let exclusive_start_shard_id = input.exclusive_start_shard_id.clone();
         Box::pin(async move {
-            let (table_name, stream_label) = parse_stream_arn(&stream_arn)?;
+            let (table_name, stream_label) = parse_stream_arn(&stream_arn_str)?;
 
             let row: Option<(serde_json::Value, serde_json::Value, Option<serde_json::Value>, String, String)> =
                 sqlx::query_as(
@@ -193,21 +207,59 @@ impl StreamEngine for PostgresEngine {
                 row.ok_or_else(|| {
                     StorageError::TableNotFound(format!(
                         "Requested resource not found: Stream: {arn} not found.",
-                        arn = stream_arn
+                        arn = stream_arn_str
                     ))
                 })?;
 
-            let key_schema = serde_json::from_value(ks_json)
+            // Parse key schema using catalog_serde — gives Vec<dynamodb::KeySchemaElement>.
+            // Convert to dynamodbstreams::KeySchemaElement for StreamDescription.
+            let ddb_key_schema = catalog_serde::vec_key_schema_element_from_json(ks_json)
                 .map_err(|e| StorageError::Internal(e.to_string()))?;
+            let streams_key_schema: Option<aws_sdk_dynamodbstreams_server::model::KeySchema> = {
+                use aws_sdk_dynamodbstreams_server::model::{
+                    KeySchema as StreamsKeySchema,
+                    KeySchemaAttributeName as StreamsKeySchemaAttributeName,
+                    KeySchemaElement as StreamsKeySchemaElement,
+                    KeyType as StreamsKeyType,
+                };
+                let elements: Result<Vec<StreamsKeySchemaElement>, StorageError> = ddb_key_schema.iter()
+                    .map(|ks| {
+                        let attr_name = StreamsKeySchemaAttributeName::try_from(ks.attribute_name.as_str().to_owned())
+                            .map_err(|e| StorageError::Internal(e.to_string()))?;
+                        let key_type = match &ks.key_type {
+                            DdbKeyType::Hash => StreamsKeyType::Hash,
+                            DdbKeyType::Range => StreamsKeyType::Range,
+                            _ => StreamsKeyType::Hash,
+                        };
+                        StreamsKeySchemaElement::builder()
+                            .attribute_name(attr_name)
+                            .key_type(key_type)
+                            .build()
+                            .map_err(|e| StorageError::Internal(e.to_string()))
+                    })
+                    .collect();
+                let elements = elements?;
+                StreamsKeySchema::try_from(elements)
+                    .ok()
+            };
 
-            let stream_view_type = stream_spec_json
+            let stream_view_type: Option<aws_sdk_dynamodbstreams_server::model::StreamViewType> = stream_spec_json
                 .and_then(|v| {
                     v.get("StreamViewType")
-                        .and_then(|sv| serde_json::from_value::<StreamViewType>(sv.clone()).ok())
-                })
-                .unwrap_or(StreamViewType::KeysOnly);
+                        .and_then(|sv| sv.as_str())
+                        .and_then(|s| match s {
+                            "KEYS_ONLY" => Some(aws_sdk_dynamodbstreams_server::model::StreamViewType::KeysOnly),
+                            "NEW_IMAGE" => Some(aws_sdk_dynamodbstreams_server::model::StreamViewType::NewImage),
+                            "OLD_IMAGE" => Some(aws_sdk_dynamodbstreams_server::model::StreamViewType::OldImage),
+                            "NEW_AND_OLD_IMAGES" => Some(aws_sdk_dynamodbstreams_server::model::StreamViewType::NewAndOldImages),
+                            _ => None,
+                        })
+                });
+            // Fallback to KEYS_ONLY if not specified
+            let stream_view_type = stream_view_type
+                .or(Some(aws_sdk_dynamodbstreams_server::model::StreamViewType::KeysOnly));
 
-            let limit = limit.unwrap_or(100);
+            // limit_val captured from closure
             let shard_rows: Vec<(String, Option<String>, String, Option<String>)> = if let Some(
                 ref start,
             ) =
@@ -219,8 +271,8 @@ impl StreamEngine for PostgresEngine {
                          ORDER BY shard_id LIMIT $3",
                     )
                     .bind(&table_id)
-                    .bind(start)
-                    .bind(limit + 1)
+                    .bind(start.as_str())
+                    .bind(limit_val + 1)
                     .fetch_all(&self.data_pool)
                     .await
                     .map_err(|e| StorageError::Internal(e.to_string()))?
@@ -231,32 +283,48 @@ impl StreamEngine for PostgresEngine {
                          ORDER BY shard_id LIMIT $2",
                     )
                     .bind(&table_id)
-                    .bind(limit + 1)
+                    .bind(limit_val + 1)
                     .fetch_all(&self.data_pool)
                     .await
                     .map_err(|e| StorageError::Internal(e.to_string()))?
             };
 
             #[allow(clippy::cast_sign_loss)]
-            let limit_usize = limit as usize;
-            let last_shard = if shard_rows.len() > limit_usize {
-                Some(shard_rows[limit_usize - 1].0.clone())
+            let limit_usize = limit_val as usize;
+            let last_shard_id: Option<String> = if shard_rows.len() > limit_usize {
+                shard_rows.get(limit_usize - 1).map(|(id, _, _, _)| id.clone())
             } else {
                 None
             };
 
-            let shards: Vec<Shard> = shard_rows
+            let shards: Result<Vec<Shard>, StorageError> = shard_rows
                 .into_iter()
                 .take(limit_usize)
-                .map(|(id, parent, start, end)| Shard {
-                    shard_id: id,
-                    parent_shard_id: parent,
-                    sequence_number_range: SequenceNumberRange {
-                        starting_sequence_number: start,
-                        ending_sequence_number: end,
-                    },
+                .map(|(id, parent, start, end)| {
+                    use aws_sdk_dynamodbstreams_server::model::{SequenceNumber, ShardId};
+                    let shard_id_val = ShardId::try_from(id)
+                        .map_err(|e| StorageError::Internal(e.to_string()))?;
+                    let parent_shard_id = parent
+                        .map(|p| ShardId::try_from(p))
+                        .transpose()
+                        .map_err(|e| StorageError::Internal(e.to_string()))?;
+                    let starting_seq = SequenceNumber::try_from(start)
+                        .map_err(|e| StorageError::Internal(e.to_string()))?;
+                    let ending_seq = end
+                        .map(|e| SequenceNumber::try_from(e))
+                        .transpose()
+                        .map_err(|e| StorageError::Internal(e.to_string()))?;
+                    Ok(Shard {
+                        shard_id: Some(shard_id_val),
+                        parent_shard_id,
+                        sequence_number_range: Some(SequenceNumberRange {
+                            starting_sequence_number: Some(starting_seq),
+                            ending_sequence_number: ending_seq,
+                        }),
+                    })
                 })
                 .collect();
+            let shards = shards?;
 
             let stream_status = if table_status == "DELETING" {
                 StreamStatus::Disabling
@@ -264,15 +332,31 @@ impl StreamEngine for PostgresEngine {
                 StreamStatus::Enabled
             };
 
-            Ok(StreamDescription {
-                stream_arn,
-                stream_label,
-                stream_status,
-                stream_view_type,
+            // Build the StreamArn (= Option<StreamArn> in the generated type)
+            let stream_arn_built = aws_sdk_dynamodbstreams_server::model::StreamArn::try_from(
+                stream_arn_str,
+            ).ok();
+
+            let table_name_built = aws_sdk_dynamodbstreams_server::model::TableName::try_from(
                 table_name,
-                key_schema,
-                shards,
-                last_evaluated_shard_id: last_shard,
+            ).ok();
+
+            let last_shard_built = last_shard_id
+                .map(|id| aws_sdk_dynamodbstreams_server::model::ShardId::try_from(id))
+                .transpose()
+                .ok()
+                .flatten();
+
+            Ok(StreamDescription {
+                stream_arn: stream_arn_built,
+                stream_label: Some(stream_label),
+                stream_status: Some(stream_status),
+                stream_view_type,
+                creation_request_date_time: None,
+                table_name: table_name_built,
+                key_schema: streams_key_schema,
+                shards: Some(shards),
+                last_evaluated_shard_id: last_shard_built,
             })
         })
     }
@@ -352,15 +436,18 @@ impl StreamEngine for PostgresEngine {
             let summaries: Vec<StreamSummary> = rows
                 .iter()
                 .take(limit_usize)
-                .map(|(tn, _table_arn, label)| StreamSummary {
-                    stream_arn: stream_arn(&self.region, &account_id, tn, label),
-                    stream_label: label.clone(),
-                    table_name: tn.clone(),
+                .map(|(tn, _table_arn, label)| {
+                    let arn_str = stream_arn(&self.region, &account_id, tn, label);
+                    StreamSummary {
+                        stream_arn: aws_sdk_dynamodbstreams_server::model::StreamArn::try_from(arn_str).ok(),
+                        stream_label: Some(label.clone()),
+                        table_name: aws_sdk_dynamodbstreams_server::model::TableName::try_from(tn.clone()).ok(),
+                    }
                 })
                 .collect();
 
             let last_arn = if rows.len() > limit_usize {
-                summaries.last().map(|s| s.stream_arn.clone())
+                summaries.last().and_then(|s| s.stream_arn.as_ref().map(|a| a.as_str().to_owned()))
             } else {
                 None
             };

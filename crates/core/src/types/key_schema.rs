@@ -31,6 +31,7 @@ use serde::{Deserialize, Serialize};
 // local serde-friendly duplicates defined further down this file.
 use aws_sdk_dynamodb_server::model::{
     KeySchemaElement as WireKeySchemaElement, KeyType as WireKeyType,
+    Projection as WireProjection,
 };
 
 /// Lightweight key schema + attribute definitions for a table.
@@ -106,7 +107,7 @@ pub struct IndexInfo {
     /// Key schema of the index (HASH, optional RANGE).
     pub key_schema: Vec<super::KeySchemaElement>,
     /// Projection configuration.
-    pub projection: super::table::Projection,
+    pub projection: WireProjection,
 }
 
 // -----------------------------------------------------------------------------

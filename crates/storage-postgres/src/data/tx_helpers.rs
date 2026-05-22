@@ -7,8 +7,8 @@
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use extenddb_core::types::{
-    AttributeValue, Item, StreamEventName, StreamRecord, StreamRecordData, StreamViewType,
-    TableKeyInfo, item_size_bytes,
+    AttributeValue, Item, StreamEventName, StreamRecord, StreamViewType,
+    TableKeyInfo, catalog_serde, item_size_bytes, item_to_json,
 };
 use extenddb_storage::StreamCapture;
 use extenddb_storage::error::StorageError;
@@ -23,7 +23,7 @@ pub(super) async fn fetch_item_in_tx(
     key: &Item,
 ) -> Result<Option<Item>, StorageError> {
     let ddb_table = data_table_name(&key_info.table_id);
-    let pk_name = &key_info.key_schema[0].attribute_name;
+    let pk_name = key_info.key_schema[0].attribute_name.as_str();
     let pk_value = key
         .get(pk_name)
         .ok_or_else(|| StorageError::Internal("missing partition key".to_owned()))?;
@@ -35,8 +35,8 @@ pub(super) async fn fetch_item_in_tx(
         let sk_value = key
             .get(sk_name)
             .ok_or_else(|| StorageError::Internal("missing sort key".to_owned()))?;
+        let sk_col = sk_column(sk_type.clone());
         let sk = parse_sk(sk_value, sk_type)?;
-        let sk_col = sk_column(sk_type);
         let sql = format!("SELECT item_data FROM {ddb_table} WHERE pk = $1 AND {sk_col} = $2");
         let row: Option<(serde_json::Value,)> =
             bind_sk_fetch_optional!(&sql, pk_text.as_ref(), &sk, &mut **tx)?;
@@ -61,7 +61,7 @@ pub(super) async fn fetch_item_for_update(
     key: &Item,
 ) -> Result<Option<Item>, StorageError> {
     let ddb_table = data_table_name(&key_info.table_id);
-    let pk_name = &key_info.key_schema[0].attribute_name;
+    let pk_name = key_info.key_schema[0].attribute_name.as_str();
     let pk_value = key
         .get(pk_name)
         .ok_or_else(|| StorageError::Internal("missing partition key".to_owned()))?;
@@ -73,8 +73,8 @@ pub(super) async fn fetch_item_for_update(
         let sk_value = key
             .get(sk_name)
             .ok_or_else(|| StorageError::Internal("missing sort key".to_owned()))?;
+        let sk_col = sk_column(sk_type.clone());
         let sk = parse_sk(sk_value, sk_type)?;
-        let sk_col = sk_column(sk_type);
         let sql =
             format!("SELECT item_data FROM {ddb_table} WHERE pk = $1 AND {sk_col} = $2 FOR UPDATE");
         let row: Option<(serde_json::Value,)> =
@@ -100,21 +100,20 @@ pub(super) async fn upsert_item_in_tx(
     item: &Item,
 ) -> Result<(), StorageError> {
     let ddb_table = data_table_name(&key_info.table_id);
-    let pk_name = &key_info.key_schema[0].attribute_name;
+    let pk_name = key_info.key_schema[0].attribute_name.as_str();
     let pk_value = item
         .get(pk_name)
         .ok_or_else(|| StorageError::Internal("missing partition key".to_owned()))?;
     let pk_text = pk_to_text(pk_value)?;
-    let item_json =
-        serde_json::to_value(item).map_err(|e| StorageError::Internal(e.to_string()))?;
+    let item_json = item_to_json(item);
 
     if let Some((sk_name, sk_type)) = sk_info(&key_info.key_schema, &key_info.attribute_definitions)
     {
         let sk_value = item
             .get(sk_name)
             .ok_or_else(|| StorageError::Internal("missing sort key".to_owned()))?;
+        let sk_col = sk_column(sk_type.clone());
         let sk = parse_sk(sk_value, sk_type)?;
-        let sk_col = sk_column(sk_type);
         let sql = format!(
             "INSERT INTO {ddb_table} (pk, {sk_col}, item_data) VALUES ($1, $2, $3) \
              ON CONFLICT (pk, {sk_col}) DO UPDATE SET item_data = EXCLUDED.item_data"
@@ -142,7 +141,7 @@ pub(super) async fn delete_item_in_tx(
     key: &Item,
 ) -> Result<(), StorageError> {
     let ddb_table = data_table_name(&key_info.table_id);
-    let pk_name = &key_info.key_schema[0].attribute_name;
+    let pk_name = key_info.key_schema[0].attribute_name.as_str();
     let pk_value = key
         .get(pk_name)
         .ok_or_else(|| StorageError::Internal("missing partition key".to_owned()))?;
@@ -153,8 +152,8 @@ pub(super) async fn delete_item_in_tx(
         let sk_value = key
             .get(sk_name)
             .ok_or_else(|| StorageError::Internal("missing sort key".to_owned()))?;
+        let sk_col = sk_column(sk_type.clone());
         let sk = parse_sk(sk_value, sk_type)?;
-        let sk_col = sk_column(sk_type);
         let sql = format!("DELETE FROM {ddb_table} WHERE pk = $1 AND {sk_col} = $2");
         match &sk {
             SortKeyValue::S(s) => {
@@ -226,31 +225,44 @@ pub(super) async fn write_stream_record_in_tx(
         (None, None) => return Ok(()),
     };
 
-    // Extract key attributes.
-    let keys: std::collections::BTreeMap<String, AttributeValue> = key_info
-        .key_schema
-        .iter()
-        .filter_map(|ks| {
-            source
-                .get(&ks.attribute_name)
-                .map(|v| (ks.attribute_name.clone(), v.clone()))
-        })
-        .collect();
+    // Convert key attributes to dynamodbstreams format.
+    let keys: std::collections::HashMap<
+        aws_sdk_dynamodbstreams_server::model::AttributeName,
+        aws_sdk_dynamodbstreams_server::model::AttributeValue,
+    > = {
+        let key_item: Item = key_info
+            .key_schema
+            .iter()
+            .filter_map(|ks| {
+                source
+                    .get(ks.attribute_name.as_str())
+                    .map(|v| (ks.attribute_name.as_str().to_owned(), v.clone()))
+            })
+            .collect();
+        catalog_serde::item_to_streams_item(&key_item)
+            .map_err(|e| StorageError::Internal(e.to_string()))?
+    };
 
     // Build images based on view type.
     let new_image = match capture.view_type {
-        StreamViewType::NewImage | StreamViewType::NewAndOldImages => new_item.cloned(),
+        StreamViewType::NewImage | StreamViewType::NewAndOldImages => new_item
+            .map(|i| catalog_serde::item_to_streams_item(i))
+            .transpose()
+            .map_err(|e| StorageError::Internal(e.to_string()))?,
         _ => None,
     };
     let old_image = match capture.view_type {
-        StreamViewType::OldImage | StreamViewType::NewAndOldImages => old_item.cloned(),
+        StreamViewType::OldImage | StreamViewType::NewAndOldImages => old_item
+            .map(|i| catalog_serde::item_to_streams_item(i))
+            .transpose()
+            .map_err(|e| StorageError::Internal(e.to_string()))?,
         _ => None,
     };
 
-    let size = source_item.map_or(0, |i| i64::try_from(item_size_bytes(i)).unwrap_or(i64::MAX));
+    let size_bytes = i64::try_from(item_size_bytes(source)).unwrap_or(i64::MAX);
 
     // Assign shard within the transaction.
-    let pk_name = &key_info.key_schema[0].attribute_name;
+    let pk_name = key_info.key_schema[0].attribute_name.as_str();
     let pk_str = source
         .get(pk_name)
         .map(|v| match v {
@@ -288,41 +300,78 @@ pub(super) async fn write_stream_record_in_tx(
         .map_err(|e| StorageError::Internal(e.to_string()))?;
     let seq = format!("{seq_val:021}");
 
-    let record = StreamRecord {
-        event_id: uuid::Uuid::new_v4().to_string(),
-        event_name: event,
-        event_version: "1.1".to_owned(),
-        event_source: "aws:dynamodb".to_owned(),
-        aws_region: capture.region.to_string(),
-        dynamodb: StreamRecordData {
-            approximate_creation_date_time: i64::try_from(
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_secs(),
-            )
-            .unwrap_or(i64::MAX),
-            keys,
-            new_image,
-            old_image,
-            sequence_number: seq,
-            size_bytes: size,
-            stream_view_type: capture.view_type,
-        },
-        user_identity: capture.user_identity.clone(),
+    // Build the approximate_creation_date_time.
+    let now_secs = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs(),
+    )
+    .unwrap_or(i64::MAX);
+    let creation_ts = aws_smithy_types::DateTime::from_secs(now_secs);
+
+    // Build the inner StreamRecord (dynamodbstreams::model::StreamRecord).
+    let seq_number = aws_sdk_dynamodbstreams_server::model::SequenceNumber::try_from(seq.clone())
+        .map_err(|e| StorageError::Internal(e.to_string()))?;
+    let size_bytes_obj = aws_sdk_dynamodbstreams_server::model::PositiveLongObject::try_from(size_bytes)
+        .unwrap_or_else(|_| aws_sdk_dynamodbstreams_server::model::PositiveLongObject::try_from(1i64).unwrap());
+
+    // Map StreamViewType from dynamodb:: to dynamodbstreams::
+    let streams_svt = match capture.view_type {
+        StreamViewType::KeysOnly => Some(aws_sdk_dynamodbstreams_server::model::StreamViewType::KeysOnly),
+        StreamViewType::NewImage => Some(aws_sdk_dynamodbstreams_server::model::StreamViewType::NewImage),
+        StreamViewType::OldImage => Some(aws_sdk_dynamodbstreams_server::model::StreamViewType::OldImage),
+        StreamViewType::NewAndOldImages => Some(aws_sdk_dynamodbstreams_server::model::StreamViewType::NewAndOldImages),
+        _ => None,
     };
 
-    let record_json =
-        serde_json::to_value(&record).map_err(|e| StorageError::Internal(e.to_string()))?;
+    let inner_record = aws_sdk_dynamodbstreams_server::model::StreamRecord {
+        approximate_creation_date_time: Some(creation_ts),
+        keys: Some(keys),
+        new_image,
+        old_image,
+        sequence_number: Some(seq_number),
+        size_bytes: Some(size_bytes_obj),
+        stream_view_type: streams_svt,
+    };
+
+    // Map OperationType from dynamodb's StreamEventName (= dynamodbstreams OperationType).
+    let event_op = match event {
+        StreamEventName::Insert => aws_sdk_dynamodbstreams_server::model::OperationType::Insert,
+        StreamEventName::Modify => aws_sdk_dynamodbstreams_server::model::OperationType::Modify,
+        StreamEventName::Remove => aws_sdk_dynamodbstreams_server::model::OperationType::Remove,
+        _ => aws_sdk_dynamodbstreams_server::model::OperationType::Insert,
+    };
+
+    // Build the outer Record (= StreamRecord alias).
+    let user_identity = capture.user_identity.as_ref().map(|uid| {
+        aws_sdk_dynamodbstreams_server::model::Identity {
+            principal_id: uid.principal_id.clone(),
+            r#type: uid.r#type.clone(),
+        }
+    });
+
+    let event_op_str = format!("{event_op:?}");
+    let record = StreamRecord {
+        event_id: Some(uuid::Uuid::new_v4().to_string()),
+        event_name: Some(event_op),
+        event_version: Some("1.1".to_owned()),
+        event_source: Some("aws:dynamodb".to_owned()),
+        aws_region: Some(capture.region.to_string()),
+        dynamodb: Some(inner_record),
+        user_identity,
+    };
+
+    let record_json = catalog_serde::stream_record_to_json(&record);
 
     sqlx::query(
         "INSERT INTO stream_records (sequence_number, shard_id, table_id, event_name, record_data) \
          VALUES ($1, $2, $3, $4, $5)",
     )
-    .bind(&record.dynamodb.sequence_number)
+    .bind(&seq)
     .bind(shard_id)
     .bind(&key_info.table_id)
-    .bind(format!("{:?}", record.event_name))
+    .bind(&event_op_str)
     .bind(&record_json)
     .execute(&mut **tx)
     .await

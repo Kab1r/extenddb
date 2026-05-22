@@ -23,3 +23,4 @@ uuid = { workspace = true }
 # defined here. See `docs/integration-port-deltas.md`.
 aws-sdk-dynamodb-server = { workspace = true }
 aws-sdk-dynamodbstreams-server = { workspace = true }
+aws-smithy-types = { path = "../../../aws-community-server-sdk-rust/vendor/smithy-rs/rust-runtime/aws-smithy-types" }

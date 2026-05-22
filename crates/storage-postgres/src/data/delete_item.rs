@@ -28,7 +28,7 @@ impl PostgresEngine {
     ) -> Result<Option<Item>, StorageError> {
         let ddb_table = data_table_name(&key_info.table_id);
 
-        let pk_name = &key_info.key_schema[0].attribute_name;
+        let pk_name = key_info.key_schema[0].attribute_name.as_str();
         let pk_value = key
             .get(pk_name)
             .ok_or_else(|| StorageError::Internal("missing partition key".to_owned()))?;
@@ -51,8 +51,8 @@ impl PostgresEngine {
             let sk_value = key
                 .get(sk_name)
                 .ok_or_else(|| StorageError::Internal("missing sort key".to_owned()))?;
+            let sk_col = sk_column(sk_type.clone());
             let sk = parse_sk(sk_value, sk_type)?;
-            let sk_col = sk_column(sk_type);
 
             if needs_tx {
                 let select_sql = format!(

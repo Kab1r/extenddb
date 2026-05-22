@@ -137,15 +137,15 @@ pub(crate) async fn execute_query_sql(
     query = query.bind(pk_text.to_owned());
 
     // Bind sort key condition values
-    if let (Some(sk_cond), Some((_, sk_type))) = (&key_condition.sk_condition, sk_info) {
+    if let (Some(sk_cond), Some((_, sk_type))) = (&key_condition.sk_condition, sk_info.as_ref().map(|(n, t)| (*n, t.clone()))) {
         query = bind_sk_condition(query, sk_cond, sk_type, maps)?;
     }
 
     // Bind extra RANGE key equality values
-    for (i, &(_pos, sk_type)) in extra_sk_col_indices.iter().enumerate() {
+    for (i, (_pos, sk_type)) in extra_sk_col_indices.iter().enumerate() {
         if let Some((_, value)) = key_condition.extra_sk_conditions.get(i) {
             let av = resolve_expr_to_av(value, maps)?;
-            let sk = parse_sk(&av, sk_type)?;
+            let sk = parse_sk(&av, sk_type.clone())?;
             query = bind_sk_value(query, &sk);
         }
     }
@@ -189,8 +189,9 @@ fn bind_sk_condition<'q>(
         }
         SortKeyCondition::BeginsWith { prefix: value, .. } => {
             let av = resolve_expr_to_av(value, maps)?;
+            let is_binary = sk_type == ScalarAttributeType::B;
             let sk = parse_sk(&av, sk_type)?;
-            if sk_type == ScalarAttributeType::B {
+            if is_binary {
                 // Binary begins_with: bind prefix and incremented prefix.
                 let prefix_bytes = match &sk {
                     SortKeyValue::B(b) => b.clone(),
@@ -206,7 +207,7 @@ fn bind_sk_condition<'q>(
         SortKeyCondition::Between { low, high, .. } => {
             let lo_av = resolve_expr_to_av(low, maps)?;
             let hi_av = resolve_expr_to_av(high, maps)?;
-            let lo_sk = parse_sk(&lo_av, sk_type)?;
+            let lo_sk = parse_sk(&lo_av, sk_type.clone())?;
             let hi_sk = parse_sk(&hi_av, sk_type)?;
             let q = bind_sk_value(query, &lo_sk);
             Ok(bind_sk_value(q, &hi_sk))
@@ -259,7 +260,7 @@ pub(crate) async fn execute_scan_sql(
     let mut query = sqlx::query_as::<_, (serde_json::Value,)>(sql);
 
     if let Some(start_key) = exclusive_start_key {
-        let pk_name = &key_schema[0].attribute_name;
+        let pk_name = key_schema[0].attribute_name.as_str();
         let pk_val = start_key
             .get(pk_name)
             .ok_or_else(|| StorageError::Internal("missing pk in start key".to_owned()))?;

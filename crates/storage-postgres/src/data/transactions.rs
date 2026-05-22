@@ -22,6 +22,10 @@ use super::tx_helpers::{
     upsert_item_in_tx, write_stream_record_in_tx,
 };
 use crate::PostgresEngine;
+use crate::pg_util::{
+    cancellation_reason_none, cancellation_reason_validation_error,
+    cancellation_reason_condition_check_failed,
+};
 
 impl PostgresEngine {
     /// Implementation of `DataEngine::transact_get_items`.
@@ -40,10 +44,10 @@ impl PostgresEngine {
                 &op.key_info.key_schema,
                 &op.key_info.attribute_definitions,
             ) {
-                Ok(()) => reasons.push(CancellationReason::none()),
+                Ok(()) => reasons.push(cancellation_reason_none()),
                 Err(e) => {
                     any_failed = true;
-                    reasons.push(CancellationReason::validation_error(e.to_string()));
+                    reasons.push(cancellation_reason_validation_error(e.to_string()));
                 }
             }
         }
@@ -120,7 +124,7 @@ impl PostgresEngine {
             match reason {
                 Ok(items) => {
                     op_items.push(items);
-                    reasons.push(CancellationReason::none());
+                    reasons.push(cancellation_reason_none());
                 }
                 Err(TxnOpError::Cancel(r)) => {
                     op_items.push((None, None));
@@ -182,7 +186,7 @@ impl PostgresEngine {
                     | TransactWriteOp::Update { key_info, .. }
                     | TransactWriteOp::ConditionCheck { key_info, .. } => key_info,
                 };
-                let pk_name = &key_info.key_schema[0].attribute_name;
+                let pk_name = key_info.key_schema[0].attribute_name.as_str();
                 // Derive pk_text from whichever item is available.
                 let pk_item = new_item.as_ref().or(old_item.as_ref());
                 let Some(pk_item) = pk_item else { continue }; // ConditionCheck — no index changes
@@ -302,7 +306,7 @@ async fn execute_transact_write_op(
                 &key_info.key_schema,
                 &key_info.attribute_definitions,
             )
-            .map_err(|e| TxnOpError::Cancel(CancellationReason::validation_error(e.to_string())))?;
+            .map_err(|e| TxnOpError::Cancel(cancellation_reason_validation_error(e.to_string())))?;
             let existing = fetch_item_for_update(tx, key_info, item)
                 .await
                 .map_err(TxnOpError::Storage)?;
@@ -311,7 +315,7 @@ async fn execute_transact_write_op(
                 *condition,
                 existing.as_ref().unwrap_or(&empty),
                 maps,
-                *return_values_on_ccf,
+                return_values_on_ccf.clone(),
                 existing.as_ref(),
             )?;
             upsert_item_in_tx(tx, key_info, item)
@@ -346,7 +350,7 @@ async fn execute_transact_write_op(
                 &key_info.key_schema,
                 &key_info.attribute_definitions,
             )
-            .map_err(|e| TxnOpError::Cancel(CancellationReason::validation_error(e.to_string())))?;
+            .map_err(|e| TxnOpError::Cancel(cancellation_reason_validation_error(e.to_string())))?;
             let existing = fetch_item_for_update(tx, key_info, key)
                 .await
                 .map_err(TxnOpError::Storage)?;
@@ -355,7 +359,7 @@ async fn execute_transact_write_op(
                 *condition,
                 existing.as_ref().unwrap_or(&empty),
                 maps,
-                *return_values_on_ccf,
+                return_values_on_ccf.clone(),
                 existing.as_ref(),
             )?;
             delete_item_in_tx(tx, key_info, key)
@@ -391,7 +395,7 @@ async fn execute_transact_write_op(
                 &key_info.key_schema,
                 &key_info.attribute_definitions,
             )
-            .map_err(|e| TxnOpError::Cancel(CancellationReason::validation_error(e.to_string())))?;
+            .map_err(|e| TxnOpError::Cancel(cancellation_reason_validation_error(e.to_string())))?;
             let existing = fetch_item_for_update(tx, key_info, key)
                 .await
                 .map_err(TxnOpError::Storage)?;
@@ -406,15 +410,15 @@ async fn execute_transact_write_op(
                 *condition,
                 condition_item,
                 maps,
-                *return_values_on_ccf,
+                return_values_on_ccf.clone(),
                 existing.as_ref(),
             )?;
             expression::apply_update(actions, &mut item, maps).map_err(|e| {
-                TxnOpError::Cancel(CancellationReason::validation_error(e.to_string()))
+                TxnOpError::Cancel(cancellation_reason_validation_error(e.to_string()))
             })?;
             // Validate post-update item size
             validation::validate_item_size(&item, max_item_size_bytes).map_err(|e| {
-                TxnOpError::Cancel(CancellationReason::validation_error(e.to_string()))
+                TxnOpError::Cancel(cancellation_reason_validation_error(e.to_string()))
             })?;
             upsert_item_in_tx(tx, key_info, &item)
                 .await
@@ -447,7 +451,7 @@ async fn execute_transact_write_op(
                 &key_info.key_schema,
                 &key_info.attribute_definitions,
             )
-            .map_err(|e| TxnOpError::Cancel(CancellationReason::validation_error(e.to_string())))?;
+            .map_err(|e| TxnOpError::Cancel(cancellation_reason_validation_error(e.to_string())))?;
             let existing = fetch_item_for_update(tx, key_info, key)
                 .await
                 .map_err(TxnOpError::Storage)?;
@@ -457,7 +461,7 @@ async fn execute_transact_write_op(
                 Some(condition),
                 check_against,
                 maps,
-                *return_values_on_ccf,
+                return_values_on_ccf.clone(),
                 existing.as_ref(),
             )?;
             Ok((None, None))
@@ -478,7 +482,7 @@ fn eval_condition(
 ) -> Result<(), CancellationReason> {
     if let Some(cond) = condition {
         let passed = expression::evaluate_condition(cond, item, maps)
-            .map_err(|e| CancellationReason::validation_error(e.to_string()))?;
+            .map_err(|e| cancellation_reason_validation_error(e.to_string()))?;
         if !passed {
             let item_to_return =
                 if return_values_on_ccf == ReturnValuesOnConditionCheckFailure::AllOld {
@@ -486,9 +490,7 @@ fn eval_condition(
                 } else {
                     None
                 };
-            return Err(CancellationReason::condition_check_failed_with_item(
-                item_to_return,
-            ));
+            return Err(cancellation_reason_condition_check_failed(item_to_return));
         }
     }
     Ok(())

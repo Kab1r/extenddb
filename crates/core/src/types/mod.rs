@@ -19,6 +19,8 @@
 // `capacity.rs`, `query.rs`, `stream.rs`, `transaction.rs`) are deleted in
 // Task 2.3 — their items are now re-exported from the generated crates
 // below.
+mod av_serde;
+pub mod catalog_serde;
 mod import_export;
 mod item;
 mod key_schema;
@@ -27,6 +29,12 @@ mod table;
 // -----------------------------------------------------------------------------
 // INTERNAL / HELPER re-exports from the surviving local modules.
 // -----------------------------------------------------------------------------
+
+// `av_serde.rs`: helpers to round-trip between `AttributeValue` /
+// `Item` and `serde_json::Value` using DynamoDB JSON encoding, for use
+// at Postgres JSON-column boundaries where the generated types lack
+// Serialize/Deserialize.
+pub use av_serde::{AvSerdeError, av_from_json, av_to_json, item_from_json, item_to_json};
 
 // `item.rs`: `Item` is the canonical ExtendDB-internal alias
 // (`BTreeMap<String, AttributeValue>` per Q1 resolution). The three helpers

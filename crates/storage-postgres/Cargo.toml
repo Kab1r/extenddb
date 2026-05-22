@@ -9,6 +9,9 @@ license.workspace = true
 
 [dependencies]
 anyhow = { workspace = true }
+aws-sdk-dynamodb-server = { workspace = true }
+aws-sdk-dynamodbstreams-server = { workspace = true }
+aws-smithy-types = { workspace = true }
 extenddb-core = { workspace = true }
 extenddb-storage = { workspace = true }
 extenddb-auth = { workspace = true }

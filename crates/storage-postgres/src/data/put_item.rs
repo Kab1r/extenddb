@@ -4,7 +4,7 @@
 //! `put_item` and `get_item` implementations for the `PostgreSQL` backend.
 
 use extenddb_core::expression::{Expr, ExpressionMaps};
-use extenddb_core::types::{Item, TableKeyInfo};
+use extenddb_core::types::{Item, TableKeyInfo, item_to_json};
 use extenddb_storage::StreamCapture;
 use extenddb_storage::error::StorageError;
 use extenddb_storage::util::{composite_pk_to_text, parse_sk, pk_to_text, sk_column, sk_info};
@@ -30,8 +30,7 @@ impl PostgresEngine {
 
         let pk_text = composite_pk_to_text(&item, &key_info.key_schema)?;
 
-        let item_json =
-            serde_json::to_value(&item).map_err(|e| StorageError::Internal(e.to_string()))?;
+        let item_json = item_to_json(&item);
 
         // Fetch indexes for GSI/LSI updates (D-4: sync + async split).
         let indexes = fetch_indexes_for_table(&key_info.table_id, &self.pool).await?;
@@ -51,8 +50,8 @@ impl PostgresEngine {
             let sk_value = item
                 .get(sk_name)
                 .ok_or_else(|| StorageError::Internal("missing sort key".to_owned()))?;
+            let sk_col = sk_column(sk_type.clone());
             let sk = parse_sk(sk_value, sk_type)?;
-            let sk_col = sk_column(sk_type);
 
             if needs_tx {
                 let select_sql = format!(
@@ -342,7 +341,7 @@ impl PostgresEngine {
     ) -> Result<Option<Item>, StorageError> {
         let ddb_table = data_table_name(&key_info.table_id);
 
-        let pk_name = &key_info.key_schema[0].attribute_name;
+        let pk_name = key_info.key_schema[0].attribute_name.as_str();
         let pk_value = key
             .get(pk_name)
             .ok_or_else(|| StorageError::Internal("missing partition key".to_owned()))?;
@@ -354,8 +353,8 @@ impl PostgresEngine {
             let sk_value = key
                 .get(sk_name)
                 .ok_or_else(|| StorageError::Internal("missing sort key".to_owned()))?;
+            let sk_col = sk_column(sk_type.clone());
             let sk = parse_sk(sk_value, sk_type)?;
-            let sk_col = sk_column(sk_type);
             let sql = format!("SELECT item_data FROM {ddb_table} WHERE pk = $1 AND {sk_col} = $2");
             let row: Option<(serde_json::Value,)> =
                 bind_sk_fetch_optional!(&sql, pk_text.as_ref(), &sk, &self.data_pool)?;

@@ -57,7 +57,6 @@ impl PostgresEngine {
             encode_netstring_composite(&parts)
         };
 
-        let sk_info_val = sk_info(&key_info.key_schema, &key_info.attribute_definitions);
         let all_sks = all_sort_key_info(&key_info.key_schema, &key_info.attribute_definitions);
 
         // Build SQL query
@@ -66,7 +65,7 @@ impl PostgresEngine {
 
         // Sort key condition SQL fragment (first RANGE key).
         let sk_sql_info = if let (Some(sk_cond), Some((_, sk_type))) =
-            (&key_condition.sk_condition, sk_info_val)
+            (&key_condition.sk_condition, sk_info(&key_info.key_schema, &key_info.attribute_definitions))
         {
             Some(build_sk_sql(sk_cond, sk_column(sk_type), &mut param_idx))
         } else {
@@ -104,42 +103,38 @@ impl PostgresEngine {
             {
                 // Skip index 0 — that's the primary SK handled above
                 if pos > 0 {
-                    let (_, sk_type) = all_sks[pos];
-                    let col = sk_column_n(pos, sk_type);
+                    let (_, ref sk_type) = all_sks[pos];
+                    let col = sk_column_n(pos, sk_type.clone());
                     let _ = write!(sql, " AND {col} = ${param_idx}");
                     param_idx += 1;
-                    extra_sk_col_indices.push((pos, sk_type));
+                    extra_sk_col_indices.push((pos, sk_type.clone()));
                 }
             }
         }
 
         // Pagination: exclusive start key
-        if let (Some(_), Some((_, sk_type))) = (exclusive_start_key, sk_info_val) {
-            let sk_col = sk_column(sk_type);
-            let collate = if sk_type == ScalarAttributeType::S {
-                " COLLATE \"C\""
+        if let Some(_) = exclusive_start_key {
+            if let Some((_, sk_type)) = sk_info(&key_info.key_schema, &key_info.attribute_definitions) {
+                let is_string = sk_type == ScalarAttributeType::S;
+                let sk_col = sk_column(sk_type);
+                let collate = if is_string { " COLLATE \"C\"" } else { "" };
+                if forward {
+                    let _ = write!(sql, " AND {sk_col}{collate} > ${param_idx}");
+                } else {
+                    let _ = write!(sql, " AND {sk_col}{collate} < ${param_idx}");
+                }
             } else {
-                ""
-            };
-            if forward {
-                let _ = write!(sql, " AND {sk_col}{collate} > ${param_idx}");
-            } else {
-                let _ = write!(sql, " AND {sk_col}{collate} < ${param_idx}");
+                // PK-only table with start key — no more items for this PK
+                return Ok((Vec::new(), None));
             }
-        } else if exclusive_start_key.is_some() && sk_info_val.is_none() {
-            // PK-only table with start key — no more items for this PK
-            return Ok((Vec::new(), None));
         }
 
         // ORDER BY — use COLLATE "C" for string sort keys to match DynamoDB
         // UTF-8 byte order.
-        if let Some((_, sk_type)) = sk_info_val {
+        if let Some((_, sk_type)) = sk_info(&key_info.key_schema, &key_info.attribute_definitions) {
+            let is_string = sk_type == ScalarAttributeType::S;
             let sk_col = sk_column(sk_type);
-            let collate = if sk_type == ScalarAttributeType::S {
-                " COLLATE \"C\""
-            } else {
-                ""
-            };
+            let collate = if is_string { " COLLATE \"C\"" } else { "" };
             let dir = if forward { "ASC" } else { "DESC" };
             let _ = write!(sql, " ORDER BY {sk_col}{collate} {dir}");
         }
@@ -154,7 +149,7 @@ impl PostgresEngine {
             &pk_text,
             key_condition,
             maps,
-            sk_info_val,
+            sk_info(&key_info.key_schema, &key_info.attribute_definitions),
             &extra_sk_col_indices,
             exclusive_start_key,
             &self.data_pool,
@@ -201,8 +196,6 @@ impl PostgresEngine {
         } else {
             data_table_name(&key_info.table_id)
         };
-        let sk_info_val = sk_info(&key_info.key_schema, &key_info.attribute_definitions);
-
         let mut sql = format!("SELECT item_data FROM {ddb_table}");
         let mut conditions: Vec<String> = Vec::new();
         let param_idx: u32 = 1;
@@ -218,7 +211,7 @@ impl PostgresEngine {
 
         // Pagination via exclusive start key
         if let Some(start_key) = exclusive_start_key {
-            let pk_name = &key_info.key_schema[0].attribute_name;
+            let pk_name = key_info.key_schema[0].attribute_name.as_str();
             if !start_key.contains_key(pk_name) {
                 return Err(StorageError::Validation(
                     "The provided starting key is invalid: The provided key element does not match the schema".to_owned(),
@@ -226,13 +219,10 @@ impl PostgresEngine {
             }
             // Actual PK/SK binding happens in execute_scan_sql.
 
-            if let Some((_, sk_type)) = sk_info_val {
+            if let Some((_, sk_type)) = sk_info(&key_info.key_schema, &key_info.attribute_definitions) {
+                let is_string = sk_type == ScalarAttributeType::S;
                 let sk_col = sk_column(sk_type);
-                let collate = if sk_type == ScalarAttributeType::S {
-                    " COLLATE \"C\""
-                } else {
-                    ""
-                };
+                let collate = if is_string { " COLLATE \"C\"" } else { "" };
                 conditions.push(format!(
                     "(pk, {sk_col}{collate}) > (${param_idx}, ${next})",
                     next = param_idx + 1
@@ -249,13 +239,10 @@ impl PostgresEngine {
 
         // Deterministic ordering for pagination — COLLATE "C" for string
         // sort keys to match DynamoDB UTF-8 byte order.
-        if let Some((_, sk_type)) = sk_info_val {
+        if let Some((_, sk_type)) = sk_info(&key_info.key_schema, &key_info.attribute_definitions) {
+            let is_string = sk_type == ScalarAttributeType::S;
             let sk_col = sk_column(sk_type);
-            let collate = if sk_type == ScalarAttributeType::S {
-                " COLLATE \"C\""
-            } else {
-                ""
-            };
+            let collate = if is_string { " COLLATE \"C\"" } else { "" };
             let _ = write!(sql, " ORDER BY pk, {sk_col}{collate}");
         } else {
             sql.push_str(" ORDER BY pk");

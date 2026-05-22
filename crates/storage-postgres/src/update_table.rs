@@ -5,6 +5,7 @@
 
 use extenddb_core::types::{
     AttributeDefinition, BillingMode, KeySchemaElement, TableDescription, UpdateTableInput,
+    catalog_serde,
 };
 use extenddb_storage::error::StorageError;
 
@@ -18,6 +19,7 @@ impl PostgresEngine {
         input: UpdateTableInput,
     ) -> Result<TableDescription, StorageError> {
         Self::validate_account_id(account_id)?;
+        let table_name_str = input.table_name.as_str().to_owned();
         let mut tx = self
             .pool
             .begin()
@@ -29,15 +31,15 @@ impl PostgresEngine {
             "SELECT table_status, table_id, key_schema, attribute_definitions FROM tables WHERE account_id = $1 AND table_name = $2 FOR UPDATE",
         )
         .bind(account_id)
-        .bind(&input.table_name)
+        .bind(&table_name_str)
         .fetch_optional(&mut *tx)
         .await
         .map_err(|e| StorageError::Internal(e.to_string()))?;
 
         let (status, table_id, ks_json, ad_json) =
-            row.ok_or_else(|| StorageError::TableNotFound(input.table_name.clone()))?;
+            row.ok_or_else(|| StorageError::TableNotFound(table_name_str.clone()))?;
         if status != "ACTIVE" {
-            return Err(StorageError::TableNotActive(input.table_name.clone()));
+            return Err(StorageError::TableNotActive(table_name_str.clone()));
         }
 
         // No-op rejection: setting same billing mode to PROVISIONED with same
@@ -52,7 +54,7 @@ impl PostgresEngine {
                      WHERE account_id = $1 AND table_name = $2",
                     )
                     .bind(account_id)
-                    .bind(&input.table_name)
+                    .bind(&table_name_str)
                     .fetch_optional(&mut *tx)
                     .await
                     .map_err(|e| StorageError::Internal(e.to_string()))?;
@@ -72,10 +74,12 @@ impl PostgresEngine {
                         .or_else(|| current_pt.get("write_capacity_units"))
                         .and_then(|v| v.as_i64())
                         .unwrap_or(0);
+                    let new_rcu = *pt.read_capacity_units.inner();
+                    let new_wcu = *pt.write_capacity_units.inner();
 
                     if is_provisioned
-                        && current_rcu == pt.read_capacity_units
-                        && current_wcu == pt.write_capacity_units
+                        && current_rcu == new_rcu
+                        && current_wcu == new_wcu
                     {
                         return Err(StorageError::NoOpUpdate(format!(
                             "The provisioned throughput for the table will not change. \
@@ -85,9 +89,9 @@ impl PostgresEngine {
                              Current WriteCapacityUnits provisioned for the table: {}. \
                              Requested WriteCapacityUnits: {}.",
                             current_rcu,
-                            pt.read_capacity_units,
+                            new_rcu,
                             current_wcu,
-                            pt.write_capacity_units
+                            new_wcu
                         )));
                     }
                 }
@@ -99,13 +103,14 @@ impl PostgresEngine {
             let bm_str = match bm {
                 BillingMode::Provisioned => "PROVISIONED",
                 BillingMode::PayPerRequest => "PAY_PER_REQUEST",
+                _ => "PROVISIONED",
             };
             sqlx::query(
                 "UPDATE tables SET billing_mode = $1 WHERE account_id = $2 AND table_name = $3",
             )
             .bind(bm_str)
             .bind(account_id)
-            .bind(&input.table_name)
+            .bind(&table_name_str)
             .execute(&mut *tx)
             .await
             .map_err(|e| StorageError::Internal(e.to_string()))?;
@@ -113,12 +118,11 @@ impl PostgresEngine {
 
         // Apply provisioned throughput change.
         if let Some(pt) = &input.provisioned_throughput {
-            let pt_json =
-                serde_json::to_value(pt).map_err(|e| StorageError::Internal(e.to_string()))?;
+            let pt_json = catalog_serde::provisioned_throughput_to_json(pt);
             sqlx::query("UPDATE tables SET provisioned_throughput = $1 WHERE account_id = $2 AND table_name = $3")
                 .bind(&pt_json)
                 .bind(account_id)
-                .bind(&input.table_name)
+                .bind(&table_name_str)
                 .execute(&mut *tx)
                 .await
                 .map_err(|e| StorageError::Internal(e.to_string()))?;
@@ -129,7 +133,7 @@ impl PostgresEngine {
             sqlx::query("UPDATE tables SET deletion_protection_enabled = $1 WHERE account_id = $2 AND table_name = $3")
                 .bind(dp)
                 .bind(account_id)
-                .bind(&input.table_name)
+                .bind(&table_name_str)
                 .execute(&mut *tx)
                 .await
                 .map_err(|e| StorageError::Internal(e.to_string()))?;
@@ -137,15 +141,14 @@ impl PostgresEngine {
 
         // Apply stream specification change (enable/disable streams).
         if let Some(spec) = &input.stream_specification {
-            let spec_json =
-                serde_json::to_value(spec).map_err(|e| StorageError::Internal(e.to_string()))?;
+            let spec_json = catalog_serde::stream_specification_to_json(spec);
             sqlx::query(
                 "UPDATE tables SET stream_specification = $1 \
                  WHERE account_id = $2 AND table_name = $3",
             )
             .bind(&spec_json)
             .bind(account_id)
-            .bind(&input.table_name)
+            .bind(&table_name_str)
             .execute(&mut *tx)
             .await
             .map_err(|e| StorageError::Internal(e.to_string()))?;
@@ -169,7 +172,7 @@ impl PostgresEngine {
                         &mut tx,
                         &self.data_pool,
                         account_id,
-                        &input.table_name,
+                        &table_name_str,
                         &table_id,
                     )
                     .await?;
@@ -184,7 +187,7 @@ impl PostgresEngine {
                          WHERE account_id = $1 AND table_name = $2",
                     )
                     .bind(account_id)
-                    .bind(&input.table_name)
+                    .bind(&table_name_str)
                     .fetch_one(&mut *tx)
                     .await
                     .map_err(|e| StorageError::Internal(e.to_string()))?;
@@ -196,7 +199,7 @@ impl PostgresEngine {
                              WHERE account_id = $1 AND table_name = $2",
                         )
                         .bind(account_id)
-                        .bind(&input.table_name)
+                        .bind(&table_name_str)
                         .execute(&mut *tx)
                         .await
                         .map_err(|e| StorageError::Internal(e.to_string()))?;
@@ -216,25 +219,23 @@ impl PostgresEngine {
                         "SELECT index_name FROM indexes WHERE table_id = $1 AND index_name = $2",
                     )
                     .bind(&table_id)
-                    .bind(&create.index_name)
+                    .bind(create.index_name.as_str())
                     .fetch_optional(&mut *tx)
                     .await
                     .map_err(|e| StorageError::Internal(e.to_string()))?;
 
                     if existing.is_some() {
-                        return Err(StorageError::IndexAlreadyExists(create.index_name.clone()));
+                        return Err(StorageError::IndexAlreadyExists(
+                            create.index_name.as_str().to_owned()
+                        ));
                     }
 
-                    let gsi_ks = serde_json::to_value(&create.key_schema)
-                        .map_err(|e| StorageError::Internal(e.to_string()))?;
-                    let gsi_proj = serde_json::to_value(&create.projection)
-                        .map_err(|e| StorageError::Internal(e.to_string()))?;
-                    let gsi_pt = create
+                    let gsi_ks = catalog_serde::key_schema_to_json(&create.key_schema);
+                    let gsi_proj = catalog_serde::projection_to_json(&create.projection);
+                    let gsi_pt: Option<serde_json::Value> = create
                         .provisioned_throughput
                         .as_ref()
-                        .map(serde_json::to_value)
-                        .transpose()
-                        .map_err(|e| StorageError::Internal(e.to_string()))?;
+                        .map(|pt| catalog_serde::provisioned_throughput_to_json(pt));
 
                     let index_id = uuid::Uuid::new_v4().to_string();
                     sqlx::query(
@@ -244,7 +245,7 @@ impl PostgresEngine {
                            VALUES ($1, $2, $3, 'GSI', $4, $5, 'ACTIVE', $6)",
                     )
                     .bind(&table_id)
-                    .bind(&create.index_name)
+                    .bind(create.index_name.as_str())
                     .bind(&index_id)
                     .bind(&gsi_ks)
                     .bind(&gsi_proj)
@@ -264,18 +265,20 @@ impl PostgresEngine {
                         "SELECT index_name, index_id FROM indexes WHERE table_id = $1 AND index_name = $2",
                     )
                     .bind(&table_id)
-                    .bind(&delete.index_name)
+                    .bind(delete.index_name.as_str())
                     .fetch_optional(&mut *tx)
                     .await
                     .map_err(|e| StorageError::Internal(e.to_string()))?;
 
                     let (_, del_index_id) = existing
-                        .ok_or_else(|| StorageError::IndexNotFound(delete.index_name.clone()))?;
+                        .ok_or_else(|| StorageError::IndexNotFound(
+                            delete.index_name.as_str().to_owned()
+                        ))?;
 
                     // Delete the index metadata.
                     sqlx::query("DELETE FROM indexes WHERE table_id = $1 AND index_name = $2")
                         .bind(&table_id)
-                        .bind(&delete.index_name)
+                        .bind(delete.index_name.as_str())
                         .execute(&mut *tx)
                         .await
                         .map_err(|e| StorageError::Internal(e.to_string()))?;
@@ -287,12 +290,11 @@ impl PostgresEngine {
 
             // Update attribute_definitions on the table if new ones were provided.
             if let Some(new_attr_defs) = &input.attribute_definitions {
-                let ad_json = serde_json::to_value(new_attr_defs)
-                    .map_err(|e| StorageError::Internal(e.to_string()))?;
+                let ad_json = catalog_serde::vec_attribute_definition_to_json(new_attr_defs.as_slice());
                 sqlx::query("UPDATE tables SET attribute_definitions = $1 WHERE account_id = $2 AND table_name = $3")
                     .bind(&ad_json)
                     .bind(account_id)
-                    .bind(&input.table_name)
+                    .bind(&table_name_str)
                     .execute(&mut *tx)
                     .await
                     .map_err(|e| StorageError::Internal(e.to_string()))?;
@@ -305,10 +307,12 @@ impl PostgresEngine {
 
         // P54 Bug 1: Execute data DDL on the data pool after catalog commit.
         if let Some(updates) = &input.global_secondary_index_updates {
-            let base_key_schema: Vec<KeySchemaElement> = serde_json::from_value(ks_json.clone())
-                .map_err(|e| StorageError::Internal(e.to_string()))?;
-            let base_attr_defs: Vec<AttributeDefinition> = serde_json::from_value(ad_json.clone())
-                .map_err(|e| StorageError::Internal(e.to_string()))?;
+            let base_key_schema: Vec<KeySchemaElement> =
+                catalog_serde::vec_key_schema_element_from_json(ks_json.clone())
+                    .map_err(|e| StorageError::Internal(e.to_string()))?;
+            let base_attr_defs: Vec<AttributeDefinition> =
+                catalog_serde::vec_attribute_definition_from_json(ad_json.clone())
+                    .map_err(|e| StorageError::Internal(e.to_string()))?;
             let effective_attr_defs = input
                 .attribute_definitions
                 .as_deref()
@@ -330,10 +334,10 @@ impl PostgresEngine {
                         Self::create_index_data_table(
                             &mut data_tx,
                             idx_id,
-                            &create.key_schema,
+                            create.key_schema.inner().as_slice(),
                             effective_attr_defs,
-                            &base_key_schema,
-                            &base_attr_defs,
+                            base_key_schema.as_slice(),
+                            base_attr_defs.as_slice(),
                         )
                         .await?;
 
@@ -341,10 +345,10 @@ impl PostgresEngine {
                             &mut data_tx,
                             &table_id,
                             idx_id,
-                            &create.key_schema,
+                            create.key_schema.inner().as_slice(),
                             effective_attr_defs,
-                            &base_key_schema,
-                            &base_attr_defs,
+                            base_key_schema.as_slice(),
+                            base_attr_defs.as_slice(),
                             &create.projection,
                         )
                         .await?;
@@ -361,14 +365,14 @@ impl PostgresEngine {
                         tracing::error!(
                             "Failed to create data table for GSI '{}' on '{}', \
                              cleaning up catalog: {e}",
-                            create.index_name,
-                            input.table_name,
+                            create.index_name.as_str(),
+                            table_name_str,
                         );
                         let _ = sqlx::query(
                             "DELETE FROM indexes WHERE table_id = $1 AND index_name = $2",
                         )
                         .bind(&table_id)
-                        .bind(&create.index_name)
+                        .bind(create.index_name.as_str())
                         .execute(&self.pool)
                         .await;
                         return Err(e);
@@ -385,14 +389,14 @@ impl PostgresEngine {
                     {
                         tracing::warn!(
                             "Failed to drop data table for deleted GSI on '{}': {e}",
-                            input.table_name,
+                            table_name_str,
                         );
                     }
                 }
             }
         }
 
-        self.build_table_description(account_id, &input.table_name)
+        self.build_table_description(account_id, &table_name_str)
             .await
     }
 }

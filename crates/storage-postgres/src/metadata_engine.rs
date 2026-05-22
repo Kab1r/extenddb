@@ -3,6 +3,9 @@
 
 //! `MetadataEngine` trait implementation for `PostgresEngine`.
 
+use aws_sdk_dynamodb_server::model::{
+    TagKeyString, TagValueString, TimeToLiveAttributeName,
+};
 use extenddb_core::types::{Item, Tag, TimeToLiveDescription, TimeToLiveStatus};
 use extenddb_storage::MetadataEngine;
 use extenddb_storage::error::StorageError;
@@ -33,11 +36,11 @@ impl MetadataEngine for PostgresEngine {
 
             Ok(match ttl_attr {
                 Some(attr) => TimeToLiveDescription {
-                    time_to_live_status: TimeToLiveStatus::Enabled,
-                    attribute_name: Some(attr),
+                    time_to_live_status: Some(TimeToLiveStatus::Enabled),
+                    attribute_name: TimeToLiveAttributeName::try_from(attr).ok(),
                 },
                 None => TimeToLiveDescription {
-                    time_to_live_status: TimeToLiveStatus::Disabled,
+                    time_to_live_status: Some(TimeToLiveStatus::Disabled),
                     attribute_name: None,
                 },
             })
@@ -100,8 +103,8 @@ impl MetadataEngine for PostgresEngine {
                      ON CONFLICT (resource_arn, tag_key) DO UPDATE SET tag_value = EXCLUDED.tag_value",
                 )
                 .bind(&arn)
-                .bind(&tag.key)
-                .bind(&tag.value)
+                .bind(tag.key.as_str())
+                .bind(tag.value.as_str())
                 .execute(&self.pool)
                 .await
                 .map_err(|e| StorageError::Internal(e.to_string()))?;
@@ -143,7 +146,11 @@ impl MetadataEngine for PostgresEngine {
 
             Ok(rows
                 .into_iter()
-                .map(|(key, value)| Tag { key, value })
+                .filter_map(|(key, value)| {
+                    let k = TagKeyString::try_from(key).ok()?;
+                    let v = TagValueString::try_from(value).ok()?;
+                    Some(Tag { key: k, value: v })
+                })
                 .collect())
         })
     }

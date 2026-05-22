@@ -34,12 +34,12 @@ impl PostgresEngine {
                FOR UPDATE",
         )
         .bind(account_id)
-        .bind(&input.table_name)
+        .bind(input.table_name.as_str())
         .fetch_optional(&mut *tx)
         .await
         .map_err(|e| StorageError::Internal(e.to_string()))?;
 
-        let row = row.ok_or_else(|| StorageError::TableNotFound(input.table_name.clone()))?;
+        let row = row.ok_or_else(|| StorageError::TableNotFound(input.table_name.as_str().to_owned()))?;
 
         // REQ: DeletionProtectionEnabled check — real DynamoDB returns ValidationException
         if row.deletion_protection_enabled {
@@ -112,7 +112,7 @@ impl PostgresEngine {
                    WHERE account_id = $1 AND table_name = $2",
             )
             .bind(account_id)
-            .bind(&input.table_name)
+            .bind(input.table_name.as_str())
             .bind(delay_secs)
             .execute(&mut *tx)
             .await
@@ -131,7 +131,7 @@ impl PostgresEngine {
         let desc = self.build_table_description_from_row(account_id, row, index_rows)?;
 
         Ok(TableDescription {
-            table_status: TableStatus::Deleting,
+            table_status: Some(TableStatus::Deleting),
             ..desc
         })
     }

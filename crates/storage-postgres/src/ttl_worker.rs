@@ -60,8 +60,8 @@ async fn sweep_expired_items(
     region: &Arc<str>,
 ) {
     let ttl_identity = UserIdentity {
-        identity_type: "Service".to_owned(),
-        principal_id: "dynamodb.amazonaws.com".to_owned(),
+        r#type: Some("Service".to_owned()),
+        principal_id: Some("dynamodb.amazonaws.com".to_owned()),
     };
 
     let tables = match MetadataEngine::all_tables_with_ttl_index_ready(storage).await {
@@ -126,13 +126,13 @@ async fn sweep_expired_items(
                 .key_schema
                 .iter()
                 .filter_map(|ks| {
-                    item.get(&ks.attribute_name)
-                        .map(|v| (ks.attribute_name.clone(), v.clone()))
+                    item.get(ks.attribute_name.as_str())
+                        .map(|v| (ks.attribute_name.as_str().to_owned(), v.clone()))
                 })
                 .collect();
 
             let return_old = view_type.is_some();
-            let stream = view_type.map(|vt| extenddb_storage::StreamCapture {
+            let stream = view_type.clone().map(|vt| extenddb_storage::StreamCapture {
                 view_type: vt,
                 user_identity: Some(ttl_identity.clone()),
                 region: region.clone(),
@@ -174,7 +174,7 @@ fn stream_view_type(
 ) -> Option<extenddb_core::types::StreamViewType> {
     key_info.stream_specification.as_ref().and_then(|spec| {
         if spec.stream_enabled {
-            spec.stream_view_type
+            spec.stream_view_type.clone()
         } else {
             None
         }

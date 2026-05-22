@@ -5,6 +5,7 @@
 
 use futures::future::BoxFuture;
 
+use aws_sdk_dynamodb_server::model::TableName;
 use extenddb_core::types::{
     CreateTableInput, DeleteTableInput, DescribeTableInput, IndexInfo, ListTablesInput,
     ListTablesOutput, TableDescription, TableKeyInfo,
@@ -43,7 +44,7 @@ impl TableEngine for PostgresEngine {
     ) -> BoxFuture<'_, Result<TableDescription, StorageError>> {
         let account_id = account_id.to_string();
         Box::pin(async move {
-            self.build_table_description(&account_id, &input.table_name)
+            self.build_table_description(&account_id, input.table_name.as_str())
                 .await
         })
     }
@@ -58,14 +59,14 @@ impl TableEngine for PostgresEngine {
     ) -> BoxFuture<'_, Result<ListTablesOutput, StorageError>> {
         let account_id = account_id.to_string();
         Box::pin(async move {
-            let limit = i64::from(input.limit.unwrap_or(100));
+            let limit = i64::from(*input.limit.as_ref().map(|l| l.inner()).unwrap_or(&100));
 
             let rows: Vec<(String,)> = if let Some(ref start) = input.exclusive_start_table_name {
                 sqlx::query_as(
                     "SELECT table_name FROM tables WHERE account_id = $1 AND table_name > $2 ORDER BY table_name COLLATE \"C\" LIMIT $3",
                 )
                 .bind(&account_id)
-                .bind(start)
+                .bind(start.as_str())
                 .bind(limit + 1)
                 .fetch_all(&self.pool)
                 .await
@@ -86,13 +87,26 @@ impl TableEngine for PostgresEngine {
             let limit_usize = limit as usize; // Safe: engine clamps limit to [1, 100]
 
             if names.len() > limit_usize {
+                let last = TableName::try_from(names[limit_usize - 1].clone()).ok();
+                let table_names: Option<Vec<TableName>> = Some(
+                    names[..limit_usize]
+                        .iter()
+                        .filter_map(|n| TableName::try_from(n.clone()).ok())
+                        .collect(),
+                );
                 Ok(ListTablesOutput {
-                    last_evaluated_table_name: Some(names[limit_usize - 1].clone()),
-                    table_names: names[..limit_usize].to_vec(),
+                    last_evaluated_table_name: last,
+                    table_names,
                 })
             } else {
+                let table_names: Option<Vec<TableName>> = Some(
+                    names
+                        .into_iter()
+                        .filter_map(|n| TableName::try_from(n).ok())
+                        .collect(),
+                );
                 Ok(ListTablesOutput {
-                    table_names: names,
+                    table_names,
                     last_evaluated_table_name: None,
                 })
             }

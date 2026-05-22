@@ -3,9 +3,11 @@
 
 //! `create_table` implementation for `PostgresEngine`.
 
+use aws_sdk_dynamodb_server::model::{IndexStatus, StreamArn, TableId, TableName};
 use extenddb_core::types::{
     BillingMode, BillingModeSummary, CreateTableInput, GsiDescription, LsiDescription,
     ProvisionedThroughputDescription, TableDescription, TableStatus,
+    catalog_serde,
 };
 use extenddb_storage::error::StorageError;
 use extenddb_storage::util::{index_arn, stream_arn, table_arn};
@@ -21,29 +23,26 @@ impl PostgresEngine {
     ) -> Result<TableDescription, StorageError> {
         Self::validate_account_id(account_id)?;
         let table_id = uuid::Uuid::new_v4().to_string();
-        let table_arn = table_arn(&self.region, account_id, &input.table_name);
-        let billing_mode = input.billing_mode.unwrap_or(BillingMode::Provisioned);
-        let key_schema_json = serde_json::to_value(&input.key_schema)
-            .map_err(|e| StorageError::Internal(e.to_string()))?;
-        let attr_defs_json = serde_json::to_value(&input.attribute_definitions)
-            .map_err(|e| StorageError::Internal(e.to_string()))?;
-        let billing_str = match billing_mode {
+        let table_name_str = input.table_name.as_str().to_owned();
+        let table_arn = table_arn(&self.region, account_id, &table_name_str);
+        let billing_mode = input.billing_mode.clone().unwrap_or(BillingMode::Provisioned);
+
+        // Serialize key_schema and attribute_definitions using catalog_serde helpers.
+        let key_schema_json = input.key_schema.as_ref()
+            .map(|ks| catalog_serde::key_schema_to_json(ks));
+        let attr_defs_json = input.attribute_definitions.as_ref()
+            .map(|ads| catalog_serde::vec_attribute_definition_to_json(ads.as_slice()));
+
+        let billing_str = match &billing_mode {
             BillingMode::Provisioned => "PROVISIONED",
             BillingMode::PayPerRequest => "PAY_PER_REQUEST",
+            _ => "PROVISIONED",
         };
-        // Fix #7: Use serde_json::to_value directly instead of redundant closures
-        let pt_json = input
-            .provisioned_throughput
-            .as_ref()
-            .map(serde_json::to_value)
-            .transpose()
-            .map_err(|e| StorageError::Internal(e.to_string()))?;
-        let stream_json = input
-            .stream_specification
-            .as_ref()
-            .map(serde_json::to_value)
-            .transpose()
-            .map_err(|e| StorageError::Internal(e.to_string()))?;
+        let pt_json = input.provisioned_throughput.as_ref()
+            .map(|pt| catalog_serde::provisioned_throughput_to_json(pt));
+        let stream_json = catalog_serde::opt_stream_specification_to_json(
+            input.stream_specification.as_ref()
+        );
         let deletion_protection = input.deletion_protection_enabled.unwrap_or(false);
 
         let mut tx = self
@@ -80,7 +79,7 @@ impl PostgresEngine {
                RETURNING EXTRACT(EPOCH FROM creation_date_time)::FLOAT8, table_status",
         )
         .bind(account_id)
-        .bind(&input.table_name)
+        .bind(&table_name_str)
         .bind(&key_schema_json)
         .bind(&attr_defs_json)
         .bind(billing_str)
@@ -93,7 +92,7 @@ impl PostgresEngine {
         .await
         .map_err(|e| match &e {
             sqlx::Error::Database(db_err) if db_err.code().as_deref() == Some("23505") => {
-                StorageError::TableAlreadyExists(input.table_name.clone())
+                StorageError::TableAlreadyExists(table_name_str.clone())
             }
             _ => StorageError::Internal(e.to_string()),
         })?;
@@ -105,24 +104,16 @@ impl PostgresEngine {
         let mut gsi_index_ids: Vec<String> = Vec::new();
         if let Some(gsis) = &input.global_secondary_indexes {
             for gsi in gsis {
-                let gsi_ks = serde_json::to_value(&gsi.key_schema)
-                    .map_err(|e| StorageError::Internal(e.to_string()))?;
-                let gsi_proj = serde_json::to_value(&gsi.projection)
-                    .map_err(|e| StorageError::Internal(e.to_string()))?;
-                let gsi_pt = gsi
-                    .provisioned_throughput
-                    .as_ref()
-                    .map(|pt| {
-                        serde_json::to_value(ProvisionedThroughputDescription {
-                            read_capacity_units: pt.read_capacity_units,
-                            write_capacity_units: pt.write_capacity_units,
-                            number_of_decreases_today: 0,
-                            last_increase_date_time: None,
-                            last_decrease_date_time: None,
-                        })
+                let gsi_ks = catalog_serde::key_schema_to_json(&gsi.key_schema);
+                let gsi_proj = catalog_serde::projection_to_json(&gsi.projection);
+                // Build a ProvisionedThroughputDescription JSON from the input ProvisionedThroughput.
+                let gsi_pt: Option<serde_json::Value> = gsi.provisioned_throughput.as_ref().map(|pt| {
+                    serde_json::json!({
+                        "ReadCapacityUnits": *pt.read_capacity_units.inner(),
+                        "WriteCapacityUnits": *pt.write_capacity_units.inner(),
+                        "NumberOfDecreasesToday": 0
                     })
-                    .transpose()
-                    .map_err(|e| StorageError::Internal(e.to_string()))?;
+                });
 
                 let index_id = uuid::Uuid::new_v4().to_string();
                 sqlx::query(
@@ -132,7 +123,7 @@ impl PostgresEngine {
                        VALUES ($1, $2, $3, 'GSI', $4, $5, 'ACTIVE', $6)",
                 )
                 .bind(&table_id)
-                .bind(&gsi.index_name)
+                .bind(gsi.index_name.as_str())
                 .bind(&index_id)
                 .bind(&gsi_ks)
                 .bind(&gsi_proj)
@@ -148,10 +139,8 @@ impl PostgresEngine {
         let mut lsi_index_ids: Vec<String> = Vec::new();
         if let Some(lsis) = &input.local_secondary_indexes {
             for lsi in lsis {
-                let lsi_ks = serde_json::to_value(&lsi.key_schema)
-                    .map_err(|e| StorageError::Internal(e.to_string()))?;
-                let lsi_proj = serde_json::to_value(&lsi.projection)
-                    .map_err(|e| StorageError::Internal(e.to_string()))?;
+                let lsi_ks = catalog_serde::key_schema_to_json(&lsi.key_schema);
+                let lsi_proj = catalog_serde::projection_to_json(&lsi.projection);
 
                 let index_id = uuid::Uuid::new_v4().to_string();
                 sqlx::query(
@@ -161,7 +150,7 @@ impl PostgresEngine {
                        VALUES ($1, $2, $3, 'LSI', $4, $5, 'ACTIVE', NULL)",
                 )
                 .bind(&table_id)
-                .bind(&lsi.index_name)
+                .bind(lsi.index_name.as_str())
                 .bind(&index_id)
                 .bind(&lsi_ks)
                 .bind(&lsi_proj)
@@ -179,8 +168,8 @@ impl PostgresEngine {
                     "INSERT INTO tags (resource_arn, tag_key, tag_value) VALUES ($1, $2, $3)",
                 )
                 .bind(&table_arn)
-                .bind(&tag.key)
-                .bind(&tag.value)
+                .bind(tag.key.as_str())
+                .bind(tag.value.as_str())
                 .execute(&mut *tx)
                 .await
                 .map_err(|e| StorageError::Internal(e.to_string()))?;
@@ -202,7 +191,7 @@ impl PostgresEngine {
                 &mut tx,
                 &self.data_pool,
                 account_id,
-                &input.table_name,
+                &table_name_str,
                 &table_id,
             )
             .await?;
@@ -223,38 +212,40 @@ impl PostgresEngine {
                 .await
                 .map_err(|e| StorageError::Internal(e.to_string()))?;
 
-            Self::create_data_table(
-                &mut data_tx,
-                &table_id,
-                &input.key_schema,
-                &input.attribute_definitions,
-            )
-            .await?;
+            if let (Some(ks), Some(ads)) = (&input.key_schema, &input.attribute_definitions) {
+                Self::create_data_table(
+                    &mut data_tx,
+                    &table_id,
+                    ks.inner().as_slice(),
+                    ads.as_slice(),
+                )
+                .await?;
 
-            if let Some(gsis) = &input.global_secondary_indexes {
-                for (i, gsi) in gsis.iter().enumerate() {
-                    Self::create_index_data_table(
-                        &mut data_tx,
-                        &gsi_index_ids[i],
-                        &gsi.key_schema,
-                        &input.attribute_definitions,
-                        &input.key_schema,
-                        &input.attribute_definitions,
-                    )
-                    .await?;
+                if let Some(gsis) = &input.global_secondary_indexes {
+                    for (i, gsi) in gsis.iter().enumerate() {
+                        Self::create_index_data_table(
+                            &mut data_tx,
+                            &gsi_index_ids[i],
+                            gsi.key_schema.inner().as_slice(),
+                            ads.as_slice(),
+                            ks.inner().as_slice(),
+                            ads.as_slice(),
+                        )
+                        .await?;
+                    }
                 }
-            }
-            if let Some(lsis) = &input.local_secondary_indexes {
-                for (i, lsi) in lsis.iter().enumerate() {
-                    Self::create_index_data_table(
-                        &mut data_tx,
-                        &lsi_index_ids[i],
-                        &lsi.key_schema,
-                        &input.attribute_definitions,
-                        &input.key_schema,
-                        &input.attribute_definitions,
-                    )
-                    .await?;
+                if let Some(lsis) = &input.local_secondary_indexes {
+                    for (i, lsi) in lsis.iter().enumerate() {
+                        Self::create_index_data_table(
+                            &mut data_tx,
+                            &lsi_index_ids[i],
+                            lsi.key_schema.inner().as_slice(),
+                            ads.as_slice(),
+                            ks.inner().as_slice(),
+                            ads.as_slice(),
+                        )
+                        .await?;
+                    }
                 }
             }
 
@@ -271,11 +262,11 @@ impl PostgresEngine {
             // table name is not permanently stuck in CREATING state.
             tracing::error!(
                 "Failed to create data tables for '{}', cleaning up catalog: {e}",
-                input.table_name,
+                table_name_str,
             );
             let _ = sqlx::query("DELETE FROM tables WHERE account_id = $1 AND table_name = $2")
                 .bind(account_id)
-                .bind(&input.table_name)
+                .bind(&table_name_str)
                 .execute(&self.pool)
                 .await;
             return Err(e);
@@ -289,38 +280,40 @@ impl PostgresEngine {
 
         // Build response from in-scope data — avoids post-commit read race
         // (another request could delete the table between commit and read).
-        let (rcu, wcu) = input.provisioned_throughput.as_ref().map_or((0, 0), |pt| {
-            (pt.read_capacity_units, pt.write_capacity_units)
+        let (rcu, wcu) = input.provisioned_throughput.as_ref().map_or((0i64, 0i64), |pt| {
+            (*pt.read_capacity_units.inner(), *pt.write_capacity_units.inner())
         });
 
         let gsis = input.global_secondary_indexes.as_ref().map(|gs| {
             gs.iter()
-                .map(|g| GsiDescription {
-                    index_name: g.index_name.clone(),
-                    key_schema: g.key_schema.clone(),
-                    projection: g.projection.clone(),
-                    index_status: "ACTIVE".to_owned(),
-                    provisioned_throughput: Some(ProvisionedThroughputDescription {
-                        read_capacity_units: g
-                            .provisioned_throughput
-                            .as_ref()
-                            .map_or(0, |pt| pt.read_capacity_units),
-                        write_capacity_units: g
-                            .provisioned_throughput
-                            .as_ref()
-                            .map_or(0, |pt| pt.write_capacity_units),
-                        number_of_decreases_today: 0,
-                        last_increase_date_time: None,
-                        last_decrease_date_time: None,
-                    }),
-                    index_size_bytes: 0,
-                    item_count: 0,
-                    index_arn: index_arn(
-                        &self.region,
-                        account_id,
-                        &input.table_name,
-                        &g.index_name,
-                    ),
+                .map(|g| {
+                    let pt_desc: Option<ProvisionedThroughputDescription> = g.provisioned_throughput.as_ref()
+                        .and_then(|pt| {
+                            let json = serde_json::json!({
+                                "ReadCapacityUnits": *pt.read_capacity_units.inner(),
+                                "WriteCapacityUnits": *pt.write_capacity_units.inner(),
+                                "NumberOfDecreasesToday": 0
+                            });
+                            catalog_serde::provisioned_throughput_description_from_json(json).ok()
+                        });
+                    GsiDescription {
+                        index_name: Some(g.index_name.clone()),
+                        key_schema: Some(g.key_schema.clone()),
+                        projection: Some(g.projection.clone()),
+                        index_status: Some(IndexStatus::Active),
+                        backfilling: None,
+                        provisioned_throughput: pt_desc,
+                        index_size_bytes: Some(0),
+                        item_count: Some(0),
+                        index_arn: Some(index_arn(
+                            &self.region,
+                            account_id,
+                            &table_name_str,
+                            g.index_name.as_str(),
+                        )),
+                        on_demand_throughput: None,
+                        warm_throughput: None,
+                    }
                 })
                 .collect()
         });
@@ -328,25 +321,27 @@ impl PostgresEngine {
         let lsis = input.local_secondary_indexes.as_ref().map(|ls| {
             ls.iter()
                 .map(|l| LsiDescription {
-                    index_name: l.index_name.clone(),
-                    key_schema: l.key_schema.clone(),
-                    projection: l.projection.clone(),
-                    index_size_bytes: 0,
-                    item_count: 0,
-                    index_arn: index_arn(
+                    index_name: Some(l.index_name.clone()),
+                    key_schema: Some(l.key_schema.clone()),
+                    projection: Some(l.projection.clone()),
+                    index_size_bytes: Some(0),
+                    item_count: Some(0),
+                    index_arn: Some(index_arn(
                         &self.region,
                         account_id,
-                        &input.table_name,
-                        &l.index_name,
-                    ),
+                        &table_name_str,
+                        l.index_name.as_str(),
+                    )),
                 })
                 .collect()
         });
 
-        let billing_mode_summary = if billing_mode == BillingMode::PayPerRequest {
+        let billing_mode_summary = if matches!(billing_mode, BillingMode::PayPerRequest) {
             Some(BillingModeSummary {
-                billing_mode: BillingMode::PayPerRequest,
-                last_update_to_pay_per_request_date_time: Some(creation_epoch),
+                billing_mode: Some(BillingMode::PayPerRequest),
+                last_update_to_pay_per_request_date_time: Some(
+                    aws_smithy_types::DateTime::from_secs_f64(creation_epoch)
+                ),
             })
         } else {
             None
@@ -354,7 +349,11 @@ impl PostgresEngine {
 
         let latest_stream_arn = stream_label
             .as_ref()
-            .map(|label| stream_arn(&self.region, account_id, &input.table_name, label));
+            .map(|label| {
+                let arn_str = stream_arn(&self.region, account_id, &table_name_str, label);
+                StreamArn::try_from(arn_str).ok()
+            })
+            .flatten();
 
         let response_status = if actual_status == "ACTIVE" {
             TableStatus::Active
@@ -362,32 +361,47 @@ impl PostgresEngine {
             TableStatus::Creating
         };
 
+        let provisioned_throughput_desc = catalog_serde::provisioned_throughput_description_from_json(
+            serde_json::json!({
+                "ReadCapacityUnits": rcu,
+                "WriteCapacityUnits": wcu,
+                "NumberOfDecreasesToday": 0
+            })
+        ).ok();
+
+        let table_name_desc = TableName::try_from(table_name_str.clone()).ok();
+        let table_id_desc = TableId::try_from(table_id.clone()).ok();
+
         Ok(TableDescription {
-            table_name: input.table_name,
+            table_name: table_name_desc,
             key_schema: input.key_schema,
             attribute_definitions: input.attribute_definitions,
-            table_status: response_status,
-            creation_date_time: creation_epoch,
-            table_size_bytes: 0,
-            item_count: 0,
-            table_arn,
-            table_id,
-            provisioned_throughput: ProvisionedThroughputDescription {
-                read_capacity_units: rcu,
-                write_capacity_units: wcu,
-                number_of_decreases_today: 0,
-                last_increase_date_time: None,
-                last_decrease_date_time: None,
-            },
+            table_status: Some(response_status),
+            creation_date_time: Some(aws_smithy_types::DateTime::from_secs_f64(creation_epoch)),
+            table_size_bytes: Some(0),
+            item_count: Some(0),
+            table_arn: Some(table_arn),
+            table_id: table_id_desc,
+            provisioned_throughput: provisioned_throughput_desc,
             billing_mode_summary,
             global_secondary_indexes: gsis,
             local_secondary_indexes: lsis,
             stream_specification: input.stream_specification,
             latest_stream_arn,
             latest_stream_label: stream_label,
-            deletion_protection_enabled: input.deletion_protection_enabled.unwrap_or(false),
+            deletion_protection_enabled: input.deletion_protection_enabled,
             sse_description: None,
             table_class_summary: None,
+            // Generated fields not used by ExtendDB:
+            global_table_version: None,
+            replicas: None,
+            global_table_witnesses: None,
+            global_table_settings_replication_mode: None,
+            restore_summary: None,
+            archival_summary: None,
+            on_demand_throughput: None,
+            warm_throughput: None,
+            multi_region_consistency: None,
         })
     }
 }

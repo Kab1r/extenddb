@@ -43,10 +43,12 @@ pub(crate) async fn fetch_indexes_for_table(
 
     rows.into_iter()
         .map(|(name, id, idx_type, ks_json, proj_json, delay)| {
-            let key_schema: Vec<KeySchemaElement> = serde_json::from_value(ks_json)
-                .map_err(|e| StorageError::Internal(e.to_string()))?;
-            let projection: Projection = serde_json::from_value(proj_json)
-                .map_err(|e| StorageError::Internal(e.to_string()))?;
+            let key_schema: Vec<KeySchemaElement> =
+                extenddb_core::types::catalog_serde::vec_key_schema_element_from_json(ks_json)
+                    .map_err(|e| StorageError::Internal(e.to_string()))?;
+            let projection: Projection =
+                extenddb_core::types::catalog_serde::projection_from_json(proj_json)
+                    .map_err(|e| StorageError::Internal(e.to_string()))?;
             Ok(IndexMeta {
                 index_name: name,
                 index_id: id,
@@ -69,14 +71,15 @@ pub(crate) fn project_item_for_index(
     base_ks: &[KeySchemaElement],
     projection: &Projection,
 ) -> Item {
-    match projection.projection_type {
+    // Default to ALL when projection_type is not set.
+    match projection.projection_type.as_ref().unwrap_or(&ProjectionType::All) {
         ProjectionType::All => item.clone(),
         ProjectionType::KeysOnly => {
             let mut projected = Item::new();
             // Include base table keys + index keys
             for ks in base_ks.iter().chain(index_ks.iter()) {
-                if let Some(v) = item.get(&ks.attribute_name) {
-                    projected.insert(ks.attribute_name.clone(), v.clone());
+                if let Some(v) = item.get(ks.attribute_name.as_str()) {
+                    projected.insert(ks.attribute_name.as_str().to_owned(), v.clone());
                 }
             }
             projected
@@ -85,14 +88,14 @@ pub(crate) fn project_item_for_index(
             // Base keys + index keys + non-key attributes
             let mut projected = Item::new();
             for ks in base_ks.iter().chain(index_ks.iter()) {
-                if let Some(v) = item.get(&ks.attribute_name) {
-                    projected.insert(ks.attribute_name.clone(), v.clone());
+                if let Some(v) = item.get(ks.attribute_name.as_str()) {
+                    projected.insert(ks.attribute_name.as_str().to_owned(), v.clone());
                 }
             }
             if let Some(ref attrs) = projection.non_key_attributes {
-                for attr in attrs {
-                    if let Some(v) = item.get(attr) {
-                        projected.insert(attr.clone(), v.clone());
+                for attr in attrs.inner() {
+                    if let Some(v) = item.get(attr.as_str()) {
+                        projected.insert(attr.as_str().to_owned(), v.clone());
                     }
                 }
             }
@@ -105,7 +108,7 @@ pub(crate) fn project_item_for_index(
 pub(crate) fn item_has_index_keys(item: &Item, index_ks: &[KeySchemaElement]) -> bool {
     index_ks
         .iter()
-        .all(|ks| item.contains_key(&ks.attribute_name))
+        .all(|ks| item.contains_key(ks.attribute_name.as_str()))
 }
 
 /// Compute the effective propagation delay for an index.
@@ -239,12 +242,12 @@ pub(crate) async fn delete_index_row_multi(
     let base_pk_text = composite_pk_to_text(item, base_ks)?;
 
     let mut where_parts = vec!["base_pk = $1".to_owned()];
-    for (i, &(_, sk_type)) in base_sks.iter().enumerate() {
+    for (i, (_, sk_type)) in base_sks.iter().enumerate() {
         let param_idx = (i as u32) + 2;
         let col = if i == 0 {
-            format!("base_{}", sk_column(sk_type))
+            format!("base_{}", sk_column(sk_type.clone()))
         } else {
-            format!("base_{}", sk_column_n(i, sk_type))
+            format!("base_{}", sk_column_n(i, sk_type.clone()))
         };
         where_parts.push(format!("{col} = ${param_idx}"));
     }
@@ -255,9 +258,9 @@ pub(crate) async fn delete_index_row_multi(
     );
     let mut query = sqlx::query(&sql).bind(base_pk_text);
 
-    for &(sk_name, sk_type) in base_sks {
-        if let Some(sk_val) = item.get(sk_name) {
-            let sk = parse_sk(sk_val, sk_type)?;
+    for (sk_name, sk_type) in base_sks {
+        if let Some(sk_val) = item.get(*sk_name) {
+            let sk = parse_sk(sk_val, sk_type.clone())?;
             query = match sk {
                 SortKeyValue::S(s) => query.bind(s),
                 SortKeyValue::N(n) => query.bind(n),
@@ -289,20 +292,19 @@ pub(crate) async fn insert_index_row_multi(
     let idx_pk_text = composite_pk_to_text(item, index_ks)?;
     let base_pk_text = composite_pk_to_text(item, base_ks)?;
 
-    let item_json =
-        serde_json::to_value(projected).map_err(|e| StorageError::Internal(e.to_string()))?;
+    let item_json = extenddb_core::types::item_to_json(projected);
 
     // Build column list dynamically
     let mut cols = vec!["pk".to_owned()];
-    for (i, &(_, sk_type)) in idx_sks.iter().enumerate() {
-        cols.push(sk_column_n(i, sk_type));
+    for (i, (_, sk_type)) in idx_sks.iter().enumerate() {
+        cols.push(sk_column_n(i, sk_type.clone()));
     }
     cols.push("base_pk".to_owned());
-    for (i, &(_, sk_type)) in base_sks.iter().enumerate() {
+    for (i, (_, sk_type)) in base_sks.iter().enumerate() {
         let col = if i == 0 {
-            format!("base_{}", sk_column(sk_type))
+            format!("base_{}", sk_column(sk_type.clone()))
         } else {
-            format!("base_{}", sk_column_n(i, sk_type))
+            format!("base_{}", sk_column_n(i, sk_type.clone()))
         };
         cols.push(col);
     }
@@ -318,9 +320,9 @@ pub(crate) async fn insert_index_row_multi(
     let mut query = sqlx::query(&sql).bind(idx_pk_text);
 
     // Bind index SK values
-    for &(sk_name, sk_type) in idx_sks {
-        if let Some(sk_val) = item.get(sk_name) {
-            let sk = parse_sk(sk_val, sk_type)?;
+    for (sk_name, sk_type) in idx_sks {
+        if let Some(sk_val) = item.get(*sk_name) {
+            let sk = parse_sk(sk_val, sk_type.clone())?;
             query = match sk {
                 SortKeyValue::S(s) => query.bind(s),
                 SortKeyValue::N(n) => query.bind(n),
@@ -333,9 +335,9 @@ pub(crate) async fn insert_index_row_multi(
     query = query.bind(base_pk_text);
 
     // Bind base SK values
-    for &(sk_name, sk_type) in base_sks {
-        if let Some(sk_val) = item.get(sk_name) {
-            let sk = parse_sk(sk_val, sk_type)?;
+    for (sk_name, sk_type) in base_sks {
+        if let Some(sk_val) = item.get(*sk_name) {
+            let sk = parse_sk(sk_val, sk_type.clone())?;
             query = match sk {
                 SortKeyValue::S(s) => query.bind(s),
                 SortKeyValue::N(n) => query.bind(n),

@@ -4,7 +4,7 @@
 //! `update_item` implementation for the `PostgreSQL` backend.
 
 use extenddb_core::expression::{self, Expr, ExpressionMaps, UpdateAction};
-use extenddb_core::types::{Item, KeyType, TableKeyInfo};
+use extenddb_core::types::{Item, KeyType, TableKeyInfo, item_to_json};
 use extenddb_core::validation;
 use extenddb_storage::StreamCapture;
 use extenddb_storage::error::StorageError;
@@ -32,7 +32,7 @@ impl PostgresEngine {
     ) -> Result<(Option<Item>, Option<Item>), StorageError> {
         let ddb_table = data_table_name(&key_info.table_id);
 
-        let pk_name = &key_info.key_schema[0].attribute_name;
+        let pk_name = key_info.key_schema[0].attribute_name.as_str();
         let pk_value = key
             .get(pk_name)
             .ok_or_else(|| StorageError::Internal("missing partition key".to_owned()))?;
@@ -61,8 +61,8 @@ impl PostgresEngine {
             let sk_value = key
                 .get(sk_name)
                 .ok_or_else(|| StorageError::Internal("missing sort key".to_owned()))?;
+            let sk_col = sk_column(sk_type.clone());
             let sk = parse_sk(sk_value, sk_type)?;
-            let sk_col = sk_column(sk_type);
             let select_sql = format!(
                 "SELECT item_data FROM {ddb_table} WHERE pk = $1 AND {sk_col} = $2 FOR UPDATE"
             );
@@ -124,8 +124,7 @@ impl PostgresEngine {
         let new_item = if return_new { Some(item.clone()) } else { None };
 
         // Write the updated item back
-        let item_json =
-            serde_json::to_value(&item).map_err(|e| StorageError::Internal(e.to_string()))?;
+        let item_json = item_to_json(&item);
 
         if let Some((_, sk_type)) = sk_info(&key_info.key_schema, &key_info.attribute_definitions) {
             let sk_name_ref = key_info
@@ -137,8 +136,8 @@ impl PostgresEngine {
             let sk_value = key
                 .get(sk_name_ref)
                 .ok_or_else(|| StorageError::Internal("missing sort key".to_owned()))?;
+            let sk_col = sk_column(sk_type.clone());
             let sk = parse_sk(sk_value, sk_type)?;
-            let sk_col = sk_column(sk_type);
             if old_json.is_some() {
                 // Row existed — update in place.
                 let update_sql = format!(

@@ -6,6 +6,7 @@
 use extenddb_core::types::{
     AttributeDefinition, IndexInfo, IndexType, KeySchemaElement, Projection, StreamSpecification,
     TableKeyInfo,
+    catalog_serde,
 };
 use extenddb_storage::error::StorageError;
 use extenddb_storage::util::{sk_column, sk_column_n};
@@ -57,7 +58,7 @@ impl PostgresEngine {
             )
         } else if sk_infos.len() == 1 {
             // Backward-compatible single SK path
-            let sk_col = sk_column(sk_infos[0].1);
+            let sk_col = sk_column(sk_infos[0].1.clone());
             format!(
                 r"CREATE TABLE {ddb_table} (
                     pk TEXT NOT NULL,
@@ -72,8 +73,8 @@ impl PostgresEngine {
             // Multi-part RANGE key: one typed column set per RANGE attribute
             let mut col_defs = vec!["pk TEXT NOT NULL".to_owned()];
             let mut pk_cols = vec!["pk".to_owned()];
-            for (i, &(_, sk_type)) in sk_infos.iter().enumerate() {
-                let col = sk_column_n(i, sk_type);
+            for (i, (_, sk_type)) in sk_infos.iter().enumerate() {
+                let col = sk_column_n(i, sk_type.clone());
                 // Add all three type columns for this SK position
                 if i == 0 {
                     col_defs.push("sk_s TEXT".to_owned());
@@ -187,11 +188,11 @@ impl PostgresEngine {
 
         // Build PK constraint: (pk, base_pk[, base_sk_col...])
         let mut pk_cols = vec!["pk".to_owned(), "base_pk".to_owned()];
-        for (i, &(_, sk_type)) in base_sks.iter().enumerate() {
+        for (i, (_, sk_type)) in base_sks.iter().enumerate() {
             let col = if i == 0 {
-                format!("base_{}", sk_column(sk_type))
+                format!("base_{}", sk_column(sk_type.clone()))
             } else {
-                format!("base_{}", sk_column_n(i, sk_type))
+                format!("base_{}", sk_column_n(i, sk_type.clone()))
             };
             pk_cols.push(col);
         }
@@ -210,15 +211,15 @@ impl PostgresEngine {
         // Create an index for sort key ordering within a partition
         if !idx_sks.is_empty() {
             let mut order_cols = vec!["pk".to_owned()];
-            for (i, &(_, sk_type)) in idx_sks.iter().enumerate() {
-                order_cols.push(sk_column_n(i, sk_type));
+            for (i, (_, sk_type)) in idx_sks.iter().enumerate() {
+                order_cols.push(sk_column_n(i, sk_type.clone()));
             }
             order_cols.push("base_pk".to_owned());
-            for (i, &(_, sk_type)) in base_sks.iter().enumerate() {
+            for (i, (_, sk_type)) in base_sks.iter().enumerate() {
                 let col = if i == 0 {
-                    format!("base_{}", sk_column(sk_type))
+                    format!("base_{}", sk_column(sk_type.clone()))
                 } else {
-                    format!("base_{}", sk_column_n(i, sk_type))
+                    format!("base_{}", sk_column_n(i, sk_type.clone()))
                 };
                 order_cols.push(col);
             }
@@ -282,14 +283,15 @@ impl PostgresEngine {
         }
 
         let key_schema: Vec<KeySchemaElement> =
-            serde_json::from_value(ks_json).map_err(|e| StorageError::Internal(e.to_string()))?;
+            catalog_serde::vec_key_schema_element_from_json(ks_json)
+                .map_err(|e| StorageError::Internal(e.to_string()))?;
         let attribute_definitions: Vec<AttributeDefinition> =
-            serde_json::from_value(ad_json).map_err(|e| StorageError::Internal(e.to_string()))?;
+            catalog_serde::vec_attribute_definition_from_json(ad_json)
+                .map_err(|e| StorageError::Internal(e.to_string()))?;
 
-        let stream_specification: Option<StreamSpecification> = stream_spec_json
-            .map(serde_json::from_value)
-            .transpose()
-            .map_err(|e| StorageError::Internal(e.to_string()))?;
+        let stream_specification: Option<StreamSpecification> =
+            catalog_serde::opt_stream_specification_from_json(stream_spec_json)
+                .map_err(|e| StorageError::Internal(e.to_string()))?;
 
         Ok(TableKeyInfo {
             table_name: table_name.to_owned(),
@@ -366,9 +368,11 @@ impl PostgresEngine {
         };
 
         let key_schema: Vec<KeySchemaElement> =
-            serde_json::from_value(ks_json).map_err(|e| StorageError::Internal(e.to_string()))?;
+            catalog_serde::vec_key_schema_element_from_json(ks_json)
+                .map_err(|e| StorageError::Internal(e.to_string()))?;
         let projection: Projection =
-            serde_json::from_value(proj_json).map_err(|e| StorageError::Internal(e.to_string()))?;
+            catalog_serde::projection_from_json(proj_json)
+                .map_err(|e| StorageError::Internal(e.to_string()))?;
 
         Ok(IndexInfo {
             index_name: index_name.to_owned(),
