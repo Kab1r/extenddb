@@ -249,6 +249,16 @@ impl DynamoDbError {
             _ => None,
         }
     }
+
+    /// Returns the wire-format error code and message for this variant.
+    /// Used by the per-op error converters' catch-all arm in `error_conversion.rs`.
+    #[must_use]
+    pub fn code_and_message(&self) -> (String, String) {
+        (
+            self.error_type().to_owned(),
+            self.message().to_owned(),
+        )
+    }
 }
 
 #[cfg(test)]

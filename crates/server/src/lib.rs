@@ -8,20 +8,17 @@
 //! with correct headers (x-amzn-RequestId, x-amz-crc32, Content-Type).
 //! Supports TLS via `axum-server` with rustls when configured.
 
-// Force-link the AWS Community Server SDK generated crates so the dependency
-// chain is exercised during Phase 1. These are not used yet; subsequent phases
-// will replace handler.rs with their generated routers.
-extern crate aws_sdk_dynamodb_server as _;
-extern crate aws_sdk_dynamodbstreams_server as _;
-
 pub(crate) mod authorization;
 pub mod console;
-mod handler;
+mod error_conversion;
 pub mod management;
 mod metrics_endpoint;
 pub mod rate_limit;
 mod request_helpers;
 mod response;
+mod service;
+mod service_router;
+mod target_router;
 mod throttle_helpers;
 
 use std::path::PathBuf;
@@ -32,14 +29,19 @@ use axum::Router;
 use axum::extract::DefaultBodyLimit;
 use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Redirect};
-use axum::routing::{get, post};
+use axum::routing::get;
 use extenddb_auth::AuthProvider;
 use extenddb_core::limits::LimitsConfig;
 use extenddb_core::metrics::MetricsCollector;
 use extenddb_core::throttle::ThrottleManager;
+use extenddb_engine::OperationContext;
 use serde_json::json;
 use tower::ServiceBuilder;
 use tower_http::set_header::SetResponseHeaderLayer;
+
+use crate::service::ExtendDb;
+use crate::service_router::{into_ddb_axum_router, into_streams_axum_router};
+use crate::target_router::build_target_router;
 
 /// Application state shared across all handlers.
 pub struct AppState {
@@ -126,14 +128,49 @@ pub async fn start_server(
             HeaderValue::from_static("strict-origin-when-cross-origin"),
         ));
 
-    let mut app = Router::new()
-        .route("/", post(handler::handle_request))
-        .layer(DefaultBodyLimit::max(DYNAMODB_BODY_LIMIT))
+    // Build the generated DynamoDB + Streams routers.
+    //
+    // FIXME(auth-regression): The generated router path does not yet perform
+    // SigV4 authentication, IAM authorization, per-request account_id resolution,
+    // throttle checking, or capacity-unit metrics recording. These were all done
+    // inline in the deleted handler.rs. They need to be re-added as tower
+    // middleware layers (Phase 3). Until then, all POST / requests are dispatched
+    // without authentication.
+    //
+    // The OperationContext here uses a placeholder account_id ("000000000000").
+    // Real multi-tenant deployments MUST NOT deploy this until auth is re-added.
+    let ctx = Arc::new(OperationContext {
+        storage: shared.storage.clone(),
+        limits: shared.limits.clone(),
+        region: shared.region.clone(),
+        // Placeholder — per-request account_id resolution is a Phase 3 task.
+        account_id: Arc::from("000000000000"),
+        import_paths: shared.import_paths.clone(),
+        export_paths: shared.export_paths.clone(),
+        pre_fetched_key_info: None,
+    });
+    let extenddb = ExtendDb::new(
+        ctx,
+        Arc::from(shared.server_addr.as_str()),
+        shared.limits.clone(),
+    );
+    let ddb_router = into_ddb_axum_router(extenddb.clone());
+    let streams_router = into_streams_axum_router(extenddb);
+    let dynamodb_app =
+        build_target_router(ddb_router, streams_router)
+            .layer(DefaultBodyLimit::max(DYNAMODB_BODY_LIMIT));
+
+    // Auxiliary routes (health, metrics) use Arc<AppState> state.
+    let aux_app = Router::new()
         .route("/health", get(health_check))
         .route("/metrics", get(metrics_endpoint::metrics_endpoint))
         // S-6: Explicit small body limit for non-DynamoDB endpoints.
         .layer(DefaultBodyLimit::max(1024))
         .with_state(shared);
+
+    let mut app = Router::new()
+        .merge(dynamodb_app)
+        .merge(aux_app);
 
     // Mount management API and web console if catalog store is available.
     if let Some(catalog_store) = catalog_store {

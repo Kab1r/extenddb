@@ -35,3 +35,6 @@ axum-server = { workspace = true }
 rustls = { workspace = true }
 aws-sdk-dynamodb-server = { workspace = true }
 aws-sdk-dynamodbstreams-server = { workspace = true }
+aws-smithy-http-server = { workspace = true }
+http-body-util = { workspace = true }
+bytes = { workspace = true }

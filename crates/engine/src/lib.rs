@@ -39,6 +39,11 @@ mod ttl;
 mod update_item;
 mod update_table;
 
+pub use backup::{
+    handle_create_backup, handle_delete_backup, handle_describe_backup,
+    handle_describe_continuous_backups, handle_list_backups, handle_restore_table_from_backup,
+    handle_restore_table_to_point_in_time, handle_update_continuous_backups,
+};
 pub use batch_get_item::handle_batch_get_item;
 pub use batch_write_item::handle_batch_write_item;
 pub use create_table::handle_create_table;

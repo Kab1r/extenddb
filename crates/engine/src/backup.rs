@@ -18,7 +18,7 @@ use extenddb_core::error::DynamoDbError;
 use crate::OperationContext;
 
 /// Handle `CreateBackup`.
-pub(crate) async fn handle_create_backup(
+pub async fn handle_create_backup(
     input: CreateBackupInput,
     ctx: &OperationContext,
 ) -> Result<CreateBackupOutput, DynamoDbError> {
@@ -38,7 +38,7 @@ pub(crate) async fn handle_create_backup(
 }
 
 /// Handle `DescribeBackup`.
-pub(crate) async fn handle_describe_backup(
+pub async fn handle_describe_backup(
     input: DescribeBackupInput,
     ctx: &OperationContext,
 ) -> Result<DescribeBackupOutput, DynamoDbError> {
@@ -54,7 +54,7 @@ pub(crate) async fn handle_describe_backup(
 }
 
 /// Handle `ListBackups`.
-pub(crate) async fn handle_list_backups(
+pub async fn handle_list_backups(
     input: ListBackupsInput,
     ctx: &OperationContext,
 ) -> Result<ListBackupsOutput, DynamoDbError> {
@@ -72,7 +72,7 @@ pub(crate) async fn handle_list_backups(
 }
 
 /// Handle `DeleteBackup`.
-pub(crate) async fn handle_delete_backup(
+pub async fn handle_delete_backup(
     input: DeleteBackupInput,
     ctx: &OperationContext,
 ) -> Result<DeleteBackupOutput, DynamoDbError> {
@@ -88,7 +88,7 @@ pub(crate) async fn handle_delete_backup(
 }
 
 /// Handle `RestoreTableFromBackup`.
-pub(crate) async fn handle_restore_table_from_backup(
+pub async fn handle_restore_table_from_backup(
     input: RestoreTableFromBackupInput,
     ctx: &OperationContext,
 ) -> Result<RestoreTableFromBackupOutput, DynamoDbError> {
@@ -108,7 +108,7 @@ pub(crate) async fn handle_restore_table_from_backup(
 }
 
 /// Handle `DescribeContinuousBackups`.
-pub(crate) async fn handle_describe_continuous_backups(
+pub async fn handle_describe_continuous_backups(
     input: DescribeContinuousBackupsInput,
     ctx: &OperationContext,
 ) -> Result<DescribeContinuousBackupsOutput, DynamoDbError> {
@@ -124,7 +124,7 @@ pub(crate) async fn handle_describe_continuous_backups(
 }
 
 /// Handle `UpdateContinuousBackups`.
-pub(crate) async fn handle_update_continuous_backups(
+pub async fn handle_update_continuous_backups(
     input: UpdateContinuousBackupsInput,
     ctx: &OperationContext,
 ) -> Result<UpdateContinuousBackupsOutput, DynamoDbError> {
@@ -149,7 +149,7 @@ pub(crate) async fn handle_update_continuous_backups(
 /// faked a restore by snapshotting the current table state (ignoring
 /// `RestoreDateTime`), which violates tenet 1 (fidelity over features).
 /// Until real PITR is implemented, return an error.
-pub(crate) async fn handle_restore_table_to_point_in_time(
+pub async fn handle_restore_table_to_point_in_time(
     _input: RestoreTableToPointInTimeInput,
     _ctx: &OperationContext,
 ) -> Result<RestoreTableToPointInTimeOutput, DynamoDbError> {
