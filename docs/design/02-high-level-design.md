@@ -4,6 +4,14 @@
 **Date:** 2026-04-03
 **Status:** Draft
 
+> **Note (post-AWS-Community-Server-SDK integration):** DynamoDB request dispatch is now provided by
+> the generated `aws-sdk-dynamodb-server` and `aws-sdk-dynamodbstreams-server` crates from the
+> sibling `aws-community-server-sdk-rust` repository. The `X-Amz-Target` prefix router in
+> `crates/server/src/target_router.rs` decides which generated router handles a given request.
+> ExtendDB's engine handlers remain in `crates/engine/` and are wired via the
+> `DynamoDb20120810Operations` trait implementation in `crates/server/src/service.rs`.
+> See `docs/integration-with-aws-community-server-sdk.md` for the full rationale.
+
 ## 1. Architecture Overview
 
 extenddb (ExtendDB) is a standalone async Rust application structured as a Cargo workspace. It receives DynamoDB wire protocol requests over HTTP, authenticates and authorizes them via a pluggable auth provider, executes the operation logic in a backend-agnostic core, and delegates persistence to a pluggable storage engine.
