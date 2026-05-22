@@ -418,11 +418,72 @@ impl DynamoDb20120810Operations for ExtendDb {
             .map_err(error_conversion::convert_describe_limits_error)
     }
 
-    // import_table / export_table_to_point_in_time / describe_import /
-    // describe_export / list_imports / list_exports are NOT overridden — the
-    // trait's panic-default applies. Per Task 2.1 Q4, ExtendDB's local-fs
-    // import/export semantics can't be reconciled with the Smithy S3 schema;
-    // the local-fs path stays reachable via ExtendDB's CLI / management API.
+    // import_table / export_table_to_point_in_time are handled by the
+    // target_router fast-path before reaching smithy-rs. No override needed here.
+
+    // The 4 unsupported import/export ops also short-circuit in target_router,
+    // but we override them here as a safety net to avoid the trait's panic default
+    // in case routing ever changes.
+
+    async fn describe_import(
+        &self,
+        _input: aws_sdk_dynamodb_server::input::DescribeImportInput,
+    ) -> Result<
+        aws_sdk_dynamodb_server::output::DescribeImportOutput,
+        aws_sdk_dynamodb_server::error::DescribeImportError,
+    > {
+        Err(aws_sdk_dynamodb_server::error::DescribeImportError::ValidationException(
+            aws_sdk_dynamodb_server::error::ValidationException::builder()
+                .message("DescribeImport is not supported".to_owned())
+                .build()
+                .expect("ValidationException message is required"),
+        ))
+    }
+
+    async fn describe_export(
+        &self,
+        _input: aws_sdk_dynamodb_server::input::DescribeExportInput,
+    ) -> Result<
+        aws_sdk_dynamodb_server::output::DescribeExportOutput,
+        aws_sdk_dynamodb_server::error::DescribeExportError,
+    > {
+        Err(aws_sdk_dynamodb_server::error::DescribeExportError::ValidationException(
+            aws_sdk_dynamodb_server::error::ValidationException::builder()
+                .message("DescribeExport is not supported".to_owned())
+                .build()
+                .expect("ValidationException message is required"),
+        ))
+    }
+
+    async fn list_imports(
+        &self,
+        _input: aws_sdk_dynamodb_server::input::ListImportsInput,
+    ) -> Result<
+        aws_sdk_dynamodb_server::output::ListImportsOutput,
+        aws_sdk_dynamodb_server::error::ListImportsError,
+    > {
+        Err(aws_sdk_dynamodb_server::error::ListImportsError::ValidationException(
+            aws_sdk_dynamodb_server::error::ValidationException::builder()
+                .message("ListImports is not supported".to_owned())
+                .build()
+                .expect("ValidationException message is required"),
+        ))
+    }
+
+    async fn list_exports(
+        &self,
+        _input: aws_sdk_dynamodb_server::input::ListExportsInput,
+    ) -> Result<
+        aws_sdk_dynamodb_server::output::ListExportsOutput,
+        aws_sdk_dynamodb_server::error::ListExportsError,
+    > {
+        Err(aws_sdk_dynamodb_server::error::ListExportsError::ValidationException(
+            aws_sdk_dynamodb_server::error::ValidationException::builder()
+                .message("ListExports is not supported".to_owned())
+                .build()
+                .expect("ValidationException message is required"),
+        ))
+    }
 
     // Every other operation method (global tables, contributor insights, PartiQL,
     // resource policies, etc.) is intentionally not overridden — the trait's

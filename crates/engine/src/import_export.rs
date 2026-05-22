@@ -13,7 +13,6 @@ use serde_json::Value;
 use crate::OperationContext;
 use crate::create_table::storage_err_to_dynamo;
 use crate::import_export_io::{read_items, validate_path, validate_path_parent};
-use crate::serialize_output;
 use extenddb_core::error::DynamoDbError;
 use aws_sdk_dynamodb_server::model::{KeySchema, TableArn, TableStatus};
 use aws_sdk_dynamodb_server::input::CreateTableInput;
@@ -50,7 +49,8 @@ pub async fn handle_import_table(
         ));
     }
 
-    let input: ImportTableInput = serde_json::from_value(body).map_err(crate::deserialize_error)?;
+    let input: ImportTableInput = serde_json::from_value(body)
+        .map_err(|e| DynamoDbError::ValidationException(format!("Cannot parse request body: {e}")))?;
 
     let start_time = epoch_seconds();
     let tcp = &input.table_creation_parameters;
@@ -162,9 +162,10 @@ pub async fn handle_import_table(
         failure_message: None,
     };
 
-    serialize_output(&ImportTableOutput {
+    serde_json::to_value(&ImportTableOutput {
         import_table_description: description,
     })
+    .map_err(|e| DynamoDbError::InternalServerError(format!("serialize output: {e}")))
 }
 
 /// Handle an `ExportTableToPointInTime` request.
@@ -186,7 +187,8 @@ pub async fn handle_export_table(
     }
 
     let input: ExportTableToPointInTimeInput =
-        serde_json::from_value(body).map_err(crate::deserialize_error)?;
+        serde_json::from_value(body)
+            .map_err(|e| DynamoDbError::ValidationException(format!("Cannot parse request body: {e}")))?;
 
     let start_time = epoch_seconds();
     let export_format = input.export_format.unwrap_or(ExportFormat::DynamoDbJson);
@@ -299,9 +301,10 @@ pub async fn handle_export_table(
         failure_message: None,
     };
 
-    serialize_output(&ExportTableToPointInTimeOutput {
+    serde_json::to_value(&ExportTableToPointInTimeOutput {
         export_description: description,
     })
+    .map_err(|e| DynamoDbError::InternalServerError(format!("serialize output: {e}")))
 }
 
 fn create_table_input_from_params(

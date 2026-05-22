@@ -150,14 +150,14 @@ pub async fn start_server(
         pre_fetched_key_info: None,
     });
     let extenddb = ExtendDb::new(
-        ctx,
+        Arc::clone(&ctx),
         Arc::from(shared.server_addr.as_str()),
         shared.limits.clone(),
     );
     let ddb_router = into_ddb_axum_router(extenddb.clone());
     let streams_router = into_streams_axum_router(extenddb);
     let dynamodb_app =
-        build_target_router(ddb_router, streams_router)
+        build_target_router(ddb_router, streams_router, ctx)
             .layer(DefaultBodyLimit::max(DYNAMODB_BODY_LIMIT));
 
     // Auxiliary routes (health, metrics) use Arc<AppState> state.
