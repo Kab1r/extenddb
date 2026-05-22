@@ -33,3 +33,5 @@ aes-gcm = { workspace = true }
 rand = { workspace = true }
 axum-server = { workspace = true }
 rustls = { workspace = true }
+aws-sdk-dynamodb-server.workspace = true
+aws-sdk-dynamodbstreams-server.workspace = true

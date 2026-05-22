@@ -8,6 +8,12 @@
 //! with correct headers (x-amzn-RequestId, x-amz-crc32, Content-Type).
 //! Supports TLS via `axum-server` with rustls when configured.
 
+// Force-link the AWS Community Server SDK generated crates so the dependency
+// chain is exercised during Phase 1. These are not used yet; subsequent phases
+// will replace handler.rs with their generated routers.
+extern crate aws_sdk_dynamodb_server as _;
+extern crate aws_sdk_dynamodbstreams_server as _;
+
 pub(crate) mod authorization;
 pub mod console;
 mod handler;
