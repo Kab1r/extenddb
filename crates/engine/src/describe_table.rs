@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use extenddb_core::error::DynamoDbError;
-use extenddb_core::types::{DescribeTableInput, DescribeTableOutput};
+use aws_sdk_dynamodb_server::input::DescribeTableInput;
+use aws_sdk_dynamodb_server::output::DescribeTableOutput;
 use extenddb_core::validation::validate_table_name;
 
 use crate::OperationContext;

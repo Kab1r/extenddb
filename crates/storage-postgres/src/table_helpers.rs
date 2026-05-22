@@ -4,11 +4,13 @@
 //! Helper types and methods for `TableEngine` operations.
 
 use aws_sdk_dynamodb_server::model::{IndexName, IndexStatus, StreamArn, TableId, TableName};
-use extenddb_core::types::{
-    AttributeDefinition, BillingMode, BillingModeSummary, GsiDescription, KeySchemaElement,
-    LsiDescription, Projection, ProvisionedThroughputDescription, TableDescription, TableStatus,
-    catalog_serde,
+use aws_sdk_dynamodb_server::model::{
+    AttributeDefinition, BillingMode, BillingModeSummary,
+    GlobalSecondaryIndexDescription as GsiDescription, KeySchemaElement,
+    LocalSecondaryIndexDescription as LsiDescription, Projection,
+    ProvisionedThroughputDescription, TableDescription, TableStatus,
 };
+use extenddb_core::types::catalog_serde;
 use extenddb_storage::error::StorageError;
 use extenddb_storage::util::{index_arn, stream_arn};
 

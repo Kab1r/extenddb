@@ -77,7 +77,7 @@ pub(crate) fn error_response(error: &DynamoDbError, request_id: &str) -> Respons
 /// Convert a `CancellationReason` (which has no `serde::Serialize`) to a `serde_json::Value`.
 ///
 /// Produces `{"Code": "...", "Message": "...", "Item": {...}}` matching the DynamoDB wire format.
-fn cancellation_reason_to_json(reason: &extenddb_core::types::CancellationReason) -> serde_json::Value {
+fn cancellation_reason_to_json(reason: &aws_sdk_dynamodb_server::model::CancellationReason) -> serde_json::Value {
     let mut obj = serde_json::Map::new();
     if let Some(code) = reason.code() {
         obj.insert("Code".to_owned(), serde_json::Value::String(code.to_owned()));

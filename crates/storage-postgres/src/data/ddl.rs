@@ -3,11 +3,8 @@
 
 //! DDL helpers for creating and dropping per-DynamoDB-table data tables in `PostgreSQL`.
 
-use extenddb_core::types::{
-    AttributeDefinition, IndexInfo, IndexType, KeySchemaElement, Projection, StreamSpecification,
-    TableKeyInfo,
-    catalog_serde,
-};
+use aws_sdk_dynamodb_server::model::{AttributeDefinition, KeySchemaElement, Projection, StreamSpecification};
+use extenddb_core::types::{IndexInfo, IndexType, TableKeyInfo, catalog_serde};
 use extenddb_storage::error::StorageError;
 use extenddb_storage::util::{sk_column, sk_column_n};
 

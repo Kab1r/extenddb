@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use extenddb_core::error::{DynamoDbError, ErrorMessageKey, error_message};
-use extenddb_core::types::{CreateTableInput, CreateTableOutput};
+use aws_sdk_dynamodb_server::input::CreateTableInput;
+use aws_sdk_dynamodb_server::output::CreateTableOutput;
 use extenddb_core::validation::validate_create_table;
 
 use crate::OperationContext;
@@ -98,9 +99,9 @@ pub(crate) fn storage_err_to_dynamo(e: extenddb_storage::error::StorageError) ->
 /// is `ALL_OLD`.
 pub(crate) fn storage_err_to_dynamo_with_ccf(
     e: extenddb_storage::error::StorageError,
-    ccf: extenddb_core::types::ReturnValuesOnConditionCheckFailure,
+    ccf: aws_sdk_dynamodb_server::model::ReturnValuesOnConditionCheckFailure,
 ) -> DynamoDbError {
-    use extenddb_core::types::ReturnValuesOnConditionCheckFailure;
+    use aws_sdk_dynamodb_server::model::ReturnValuesOnConditionCheckFailure;
     use extenddb_storage::error::StorageError;
     match e {
         StorageError::ConditionFailed(item) => {

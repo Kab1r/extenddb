@@ -8,9 +8,10 @@ use std::collections::HashMap;
 use aws_sdk_dynamodb_server::model::AttributeName;
 use extenddb_core::error::DynamoDbError;
 use extenddb_core::expression::{apply_projection, parse_projection};
-use extenddb_core::types::{
-    BatchGetItemInput, BatchGetItemOutput, Item, ReturnConsumedCapacity, item_size_bytes,
-};
+use aws_sdk_dynamodb_server::input::BatchGetItemInput;
+use aws_sdk_dynamodb_server::model::ReturnConsumedCapacity;
+use aws_sdk_dynamodb_server::output::BatchGetItemOutput;
+use extenddb_core::types::{Item, item_size_bytes};
 use extenddb_core::validation::{item_to_wire_map, validate_batch_key_only, wire_map_to_item};
 
 use crate::OperationContext;
@@ -71,7 +72,7 @@ pub async fn handle_batch_get_item(
         ));
     }
 
-    let mut responses: HashMap<aws_sdk_dynamodb_server::model::TableArn, Vec<HashMap<AttributeName, extenddb_core::types::AttributeValue>>> = HashMap::new();
+    let mut responses: HashMap<aws_sdk_dynamodb_server::model::TableArn, Vec<HashMap<AttributeName, aws_sdk_dynamodb_server::model::AttributeValue>>> = HashMap::new();
     let mut total_rcu: f64 = 0.0;
     let mut total_pre_proj_bytes: usize = 0;
     let mut per_table_rcu: HashMap<String, f64> = HashMap::new();
@@ -139,7 +140,7 @@ pub async fn handle_batch_get_item(
             build_expression_maps(Some(&merged_names), None)
         };
 
-        let mut table_items: Vec<HashMap<AttributeName, extenddb_core::types::AttributeValue>> = Vec::new();
+        let mut table_items: Vec<HashMap<AttributeName, aws_sdk_dynamodb_server::model::AttributeValue>> = Vec::new();
         let mut seen_keys: std::collections::HashSet<Vec<u8>> =
             std::collections::HashSet::with_capacity(ka.keys.inner().len());
 
@@ -198,7 +199,7 @@ pub async fn handle_batch_get_item(
 }
 
 fn serde_key_for_dedup(
-    key: &std::collections::HashMap<AttributeName, extenddb_core::types::AttributeValue>,
+    key: &std::collections::HashMap<AttributeName, aws_sdk_dynamodb_server::model::AttributeValue>,
 ) -> Vec<u8> {
     // Use sorted key-value pairs for a stable canonical representation.
     let mut pairs: Vec<_> = key.iter().collect();

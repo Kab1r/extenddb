@@ -4,7 +4,8 @@
 //! `query` and `scan` implementations for the `PostgreSQL` backend.
 
 use extenddb_core::expression::{ExpressionMaps, KeyCondition};
-use extenddb_core::types::{Item, ScalarAttributeType, TableKeyInfo};
+use aws_sdk_dynamodb_server::model::ScalarAttributeType;
+use extenddb_core::types::{Item, TableKeyInfo};
 use extenddb_storage::error::StorageError;
 use extenddb_storage::util::{
     encode_netstring_composite, pk_to_text, sk_column, sk_column_n, sk_info,

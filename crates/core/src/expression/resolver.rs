@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, HashMap};
 use aws_sdk_dynamodb_server::model::AttributeName;
 
 use crate::error::DynamoDbError;
-use crate::types::AttributeValue;
+use aws_sdk_dynamodb_server::model::AttributeValue;
 
 use super::ast::PathElement;
 

@@ -9,6 +9,8 @@ license.workspace = true
 
 [dependencies]
 async-trait = { workspace = true }
+aws-sdk-dynamodb-server = { workspace = true }
+aws-sdk-dynamodbstreams-server = { workspace = true }
 base64 = { workspace = true }
 bigdecimal = { workspace = true }
 extenddb-auth = { workspace = true }

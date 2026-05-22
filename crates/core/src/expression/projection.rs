@@ -14,7 +14,8 @@ use super::ast::PathElement;
 use super::resolver::{ExpressionMaps, resolve_element_name, resolve_path};
 use super::tokenizer::Token;
 use crate::error::DynamoDbError;
-use crate::types::{AttributeValue, Item};
+use aws_sdk_dynamodb_server::model::AttributeValue;
+use crate::types::Item;
 
 /// Parse a `ProjectionExpression` token stream into a list of document paths.
 ///

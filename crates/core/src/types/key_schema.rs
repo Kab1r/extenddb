@@ -44,14 +44,14 @@ pub struct TableKeyInfo {
     pub table_name: String,
     pub account_id: String,
     pub table_id: String,
-    pub key_schema: Vec<super::KeySchemaElement>,
-    pub attribute_definitions: Vec<super::AttributeDefinition>,
+    pub key_schema: Vec<aws_sdk_dynamodb_server::model::KeySchemaElement>,
+    pub attribute_definitions: Vec<aws_sdk_dynamodb_server::model::AttributeDefinition>,
     /// Whether the table has at least one local secondary index.
     /// Used to decide whether `ItemCollectionMetrics` should be returned.
     pub has_lsi: bool,
     /// Stream specification for the table, if streams are configured.
     /// Cached here to avoid an extra `describe_table` call per write operation.
-    pub stream_specification: Option<super::StreamSpecification>,
+    pub stream_specification: Option<aws_sdk_dynamodb_server::model::StreamSpecification>,
 }
 
 /// Extract all HASH key elements from a key schema (preserving order).
@@ -105,7 +105,7 @@ pub struct IndexInfo {
     /// GSI or LSI.
     pub index_type: IndexType,
     /// Key schema of the index (HASH, optional RANGE).
-    pub key_schema: Vec<super::KeySchemaElement>,
+    pub key_schema: Vec<aws_sdk_dynamodb_server::model::KeySchemaElement>,
     /// Projection configuration.
     pub projection: WireProjection,
 }

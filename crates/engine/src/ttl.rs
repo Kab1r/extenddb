@@ -4,10 +4,9 @@
 //! `DescribeTimeToLive` and `UpdateTimeToLive` operation handlers.
 
 use extenddb_core::error::DynamoDbError;
-use extenddb_core::types::{
-    DescribeTimeToLiveInput, DescribeTimeToLiveOutput, TimeToLiveSpecification, TimeToLiveStatus,
-    UpdateTimeToLiveInput, UpdateTimeToLiveOutput,
-};
+use aws_sdk_dynamodb_server::input::{DescribeTimeToLiveInput, UpdateTimeToLiveInput};
+use aws_sdk_dynamodb_server::model::{TimeToLiveSpecification, TimeToLiveStatus};
+use aws_sdk_dynamodb_server::output::{DescribeTimeToLiveOutput, UpdateTimeToLiveOutput};
 use extenddb_core::validation::validate_table_name;
 use extenddb_storage::error::StorageError;
 

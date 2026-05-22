@@ -10,10 +10,11 @@
 use std::sync::atomic::AtomicU64;
 
 use aws_sdk_dynamodb_server::model::{AttributeName, AttributeValue as WireAv};
-use extenddb_core::types::{
-    ConsumedCapacity, Item, ItemCollectionMetrics, KeySchemaElement, ReturnConsumedCapacity,
+use aws_sdk_dynamodb_server::model::{
+    ConsumedCapacity, ItemCollectionMetrics, KeySchemaElement, ReturnConsumedCapacity,
     ReturnItemCollectionMetrics,
 };
+use extenddb_core::types::Item;
 
 /// Global counter for requests that used approximate consumed capacity.
 /// Incremented by engine handlers; read and reset by the background warning task.
@@ -180,7 +181,7 @@ pub fn item_metrics(
     // The partition key is the HASH key (first element by convention).
     let pk = key_schema
         .iter()
-        .find(|ks| ks.key_type == extenddb_core::types::KeyType::Hash)?;
+        .find(|ks| ks.key_type == aws_sdk_dynamodb_server::model::KeyType::Hash)?;
     // `attribute_name` is `KeySchemaAttributeName` (newtype around String).
     let pk_name = pk.attribute_name.as_str();
     let pk_value = item_or_key.get(pk_name)?;

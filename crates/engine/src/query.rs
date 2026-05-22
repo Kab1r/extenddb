@@ -11,10 +11,10 @@ use extenddb_core::expression::PathElement;
 use extenddb_core::expression::{
     ExpressionMaps, parse_key_condition, parse_projection, tokenize_for,
 };
-use extenddb_core::types::{
-    ConditionalOperator, IndexType, KeyType, QueryInput, QueryOutput, Select, TableKeyInfo,
-    extract_key, item_size_bytes,
-};
+use aws_sdk_dynamodb_server::input::QueryInput;
+use aws_sdk_dynamodb_server::model::{ConditionalOperator, KeyType, Select};
+use aws_sdk_dynamodb_server::output::QueryOutput;
+use extenddb_core::types::{IndexType, TableKeyInfo, extract_key, item_size_bytes};
 use extenddb_core::validation::{item_to_wire_map, wire_map_to_item};
 
 use crate::OperationContext;
@@ -150,7 +150,7 @@ pub async fn handle_query(
         (parse_key_condition(&tokens)?, None)
     } else if let Some(ref kc) = input.key_conditions {
         // Convert HashMap<AttributeName, Condition> → HashMap<String, Condition>
-        let kc_str: HashMap<String, extenddb_core::types::Condition> = kc
+        let kc_str: HashMap<String, aws_sdk_dynamodb_server::model::Condition> = kc
             .iter()
             .map(|(k, v)| (k.as_str().to_owned(), v.clone()))
             .collect();
@@ -227,7 +227,7 @@ pub async fn handle_query(
     let (filter, filter_maps) = if let Some(ref qf) = input.query_filter {
         if !qf.is_empty() {
             // Convert HashMap<AttributeName, Condition> → HashMap<String, Condition>
-            let qf_str: HashMap<String, extenddb_core::types::Condition> = qf
+            let qf_str: HashMap<String, aws_sdk_dynamodb_server::model::Condition> = qf
                 .iter()
                 .map(|(k, v)| (k.as_str().to_owned(), v.clone()))
                 .collect();
@@ -442,7 +442,7 @@ pub async fn handle_query(
         consumed_capacity: capacity_helpers::read_capacity(
             input
                 .return_consumed_capacity
-                .unwrap_or(extenddb_core::types::ReturnConsumedCapacity::None),
+                .unwrap_or(aws_sdk_dynamodb_server::model::ReturnConsumedCapacity::None),
             input.table_name.as_str(),
             rcu,
         ),

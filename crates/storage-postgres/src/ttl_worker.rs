@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use extenddb_core::metrics::MetricsCollector;
-use extenddb_core::types::UserIdentity;
+use aws_sdk_dynamodbstreams_server::model::Identity as UserIdentity;
 use extenddb_storage::error::StorageError;
 use extenddb_storage::{DataEngine, MetadataEngine, TableEngine};
 
@@ -114,7 +114,7 @@ async fn sweep_expired_items(
             let staleness = item
                 .get(ttl_attribute.as_str())
                 .and_then(|av| {
-                    if let extenddb_core::types::AttributeValue::N(n) = av {
+                    if let aws_sdk_dynamodb_server::model::AttributeValue::N(n) = av {
                         n.parse::<u64>().ok()
                     } else {
                         None
@@ -171,7 +171,7 @@ async fn sweep_expired_items(
 
 fn stream_view_type(
     key_info: &extenddb_core::types::TableKeyInfo,
-) -> Option<extenddb_core::types::StreamViewType> {
+) -> Option<aws_sdk_dynamodb_server::model::StreamViewType> {
     key_info.stream_specification.as_ref().and_then(|spec| {
         if spec.stream_enabled {
             spec.stream_view_type.clone()
@@ -209,7 +209,7 @@ fn build_ttl_condition(
     let mut values = HashMap::new();
     values.insert(
         "now".to_owned(),
-        extenddb_core::types::AttributeValue::N(now_epoch.to_string()),
+        aws_sdk_dynamodb_server::model::AttributeValue::N(now_epoch.to_string()),
     );
 
     (condition_expr, ExpressionMaps::new(names, values))

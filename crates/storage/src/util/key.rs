@@ -6,9 +6,10 @@
 use crate::error::StorageError;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use extenddb_core::types::{
-    AttributeDefinition, AttributeValue, Item, KeySchemaElement, KeyType, ScalarAttributeType,
+use aws_sdk_dynamodb_server::model::{
+    AttributeDefinition, AttributeValue, KeySchemaElement, KeyType, ScalarAttributeType,
 };
+use extenddb_core::types::Item;
 use std::borrow::Cow;
 
 /// Parsed sort key value ready for SQL binding.

@@ -4,7 +4,9 @@
 //! `UpdateTable` operation handler.
 
 use extenddb_core::error::DynamoDbError;
-use extenddb_core::types::{BillingMode, UpdateTableInput, UpdateTableOutput};
+use aws_sdk_dynamodb_server::input::UpdateTableInput;
+use aws_sdk_dynamodb_server::model::BillingMode;
+use aws_sdk_dynamodb_server::output::UpdateTableOutput;
 
 use crate::OperationContext;
 

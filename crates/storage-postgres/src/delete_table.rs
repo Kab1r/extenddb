@@ -3,7 +3,8 @@
 
 //! `delete_table` implementation for `PostgresEngine`.
 
-use extenddb_core::types::{DeleteTableInput, TableDescription, TableStatus};
+use aws_sdk_dynamodb_server::input::DeleteTableInput;
+use aws_sdk_dynamodb_server::model::{TableDescription, TableStatus};
 use extenddb_storage::error::StorageError;
 
 use crate::PostgresEngine;

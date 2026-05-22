@@ -18,8 +18,7 @@
 
 use std::collections::BTreeMap;
 
-use super::AttributeValue;
-use super::KeySchemaElement;
+use aws_sdk_dynamodb_server::model::{AttributeValue, KeySchemaElement};
 
 /// A Virtual `DynamoDB` item — a map of attribute names to values.
 ///

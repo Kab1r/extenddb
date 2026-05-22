@@ -5,7 +5,7 @@
 
 use extenddb_core::error::DynamoDbError;
 use extenddb_core::limits::LimitsConfig;
-use extenddb_core::types::DescribeLimitsOutput;
+use aws_sdk_dynamodb_server::output::DescribeLimitsOutput;
 
 use crate::OperationContext;
 

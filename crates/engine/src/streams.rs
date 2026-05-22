@@ -3,10 +3,12 @@
 
 //! DynamoDB Streams operation handlers.
 
-use extenddb_core::types::{
-    DescribeStreamInput, DescribeStreamOutput, GetRecordsInput, GetRecordsOutput,
-    GetShardIteratorInput, GetShardIteratorOutput, ListStreamsInput, ListStreamsOutput,
-    ShardIteratorType,
+use aws_sdk_dynamodbstreams_server::input::{
+    DescribeStreamInput, GetRecordsInput, GetShardIteratorInput, ListStreamsInput,
+};
+use aws_sdk_dynamodbstreams_server::model::ShardIteratorType;
+use aws_sdk_dynamodbstreams_server::output::{
+    DescribeStreamOutput, GetRecordsOutput, GetShardIteratorOutput, ListStreamsOutput,
 };
 use extenddb_core::error::DynamoDbError;
 use extenddb_storage::error::StorageError;

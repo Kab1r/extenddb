@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, HashMap};
 use aws_sdk_dynamodb_server::model::AttributeName;
 
 use crate::error::DynamoDbError;
-use crate::types::AttributeValue;
+use aws_sdk_dynamodb_server::model::AttributeValue;
 
 use super::ast::{ArithOp, Expr, PathElement, UpdateAction};
 use super::resolver::{ExpressionMaps, resolve_element_name, resolve_path};

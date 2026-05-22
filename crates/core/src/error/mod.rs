@@ -4,7 +4,8 @@ mod messages;
 
 pub use messages::{ErrorMessageKey, error_message, validation_error, validation_errors};
 
-use crate::types::{CancellationReason, Item};
+use aws_sdk_dynamodb_server::model::CancellationReason;
+use crate::types::Item;
 
 /// All Virtual `DynamoDB` error types with HTTP status codes.
 ///

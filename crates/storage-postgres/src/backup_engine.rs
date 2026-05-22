@@ -9,7 +9,7 @@ use aws_sdk_dynamodb_server::model::{
     ItemCount, KeySchema, PointInTimeRecoveryDescription, PointInTimeRecoveryStatus,
     PositiveLongObject, ProvisionedThroughput, SourceTableDetails, TableArn, TableId, TableName,
 };
-use extenddb_core::types::TableDescription;
+use aws_sdk_dynamodb_server::model::TableDescription;
 use extenddb_storage::BackupEngine;
 use extenddb_storage::TableEngine;
 use extenddb_storage::error::StorageError;
@@ -252,7 +252,7 @@ impl BackupEngine for PostgresEngine {
                 table_created_at,
             ) = row;
 
-            let key_schema_vec: Vec<extenddb_core::types::KeySchemaElement> =
+            let key_schema_vec: Vec<aws_sdk_dynamodb_server::model::KeySchemaElement> =
                 extenddb_core::types::catalog_serde::vec_key_schema_element_from_json(ks_json)
                     .map_err(|e| StorageError::Internal(format!("Parse key schema: {e}")))?;
             let key_schema_obj = KeySchema::try_from(key_schema_vec)
@@ -440,9 +440,9 @@ impl BackupEngine for PostgresEngine {
                 .map_err(|e| StorageError::Internal(format!("Parse attr defs: {e}")))?;
 
             let billing_mode = if billing == "PAY_PER_REQUEST" {
-                Some(extenddb_core::types::BillingMode::PayPerRequest)
+                Some(aws_sdk_dynamodb_server::model::BillingMode::PayPerRequest)
             } else {
-                Some(extenddb_core::types::BillingMode::Provisioned)
+                Some(aws_sdk_dynamodb_server::model::BillingMode::Provisioned)
             };
 
             let table_name_arn = TableArn::try_from(target_table_name.clone())
@@ -451,7 +451,7 @@ impl BackupEngine for PostgresEngine {
                 .map_err(|e| StorageError::Internal(format!("Invalid key schema: {e}")))?;
             let prov_tput = make_provisioned_throughput(5, 5);
 
-            let create_input = extenddb_core::types::CreateTableInput {
+            let create_input = aws_sdk_dynamodb_server::input::CreateTableInput {
                 table_name: table_name_arn,
                 key_schema: Some(key_schema_obj),
                 attribute_definitions: Some(attr_defs_vec),

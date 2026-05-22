@@ -4,7 +4,8 @@
 //! `update_item` implementation for the `PostgreSQL` backend.
 
 use extenddb_core::expression::{self, Expr, ExpressionMaps, UpdateAction};
-use extenddb_core::types::{Item, KeyType, TableKeyInfo, item_to_json};
+use aws_sdk_dynamodb_server::model::KeyType;
+use extenddb_core::types::{Item, TableKeyInfo, item_to_json};
 use extenddb_core::validation;
 use extenddb_storage::StreamCapture;
 use extenddb_storage::error::StorageError;

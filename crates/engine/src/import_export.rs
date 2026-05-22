@@ -16,8 +16,9 @@ use crate::import_export_io::{read_items, validate_path, validate_path_parent};
 use crate::serialize_output;
 use extenddb_core::error::DynamoDbError;
 use aws_sdk_dynamodb_server::model::{KeySchema, TableArn, TableStatus};
+use aws_sdk_dynamodb_server::input::CreateTableInput;
 use extenddb_core::types::{
-    CreateTableInput, ExportFormat, ImportStatus, ImportTableDescription, ImportTableInput,
+    ExportFormat, ImportStatus, ImportTableDescription, ImportTableInput,
     ImportTableOutput, TableCreationParameters,
 };
 use extenddb_core::types::{
@@ -205,7 +206,7 @@ pub async fn handle_export_table(
         .storage
         .describe_table(
             &ctx.account_id,
-            extenddb_core::types::DescribeTableInput {
+            aws_sdk_dynamodb_server::input::DescribeTableInput {
                 table_name: table_name_arn,
             },
         )
@@ -342,7 +343,7 @@ async fn wait_for_table_active(
     ctx: &OperationContext,
     table_name: &str,
 ) -> Result<(), DynamoDbError> {
-    use extenddb_core::types::DescribeTableInput;
+    use aws_sdk_dynamodb_server::input::DescribeTableInput;
 
     for _ in 0..120 {
         let table_name_arn = TableArn::try_from(table_name.to_owned()).map_err(|_| {

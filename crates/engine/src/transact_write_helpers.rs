@@ -8,10 +8,10 @@
 
 use extenddb_core::error::DynamoDbError;
 use extenddb_core::expression::{ExpressionMaps, PathElement, UpdateAction};
-use extenddb_core::types::{
-    ReturnItemCollectionMetrics, ReturnValuesOnConditionCheckFailure, TableKeyInfo,
-    attribute_value_size, extract_key, item_size_bytes,
+use aws_sdk_dynamodb_server::model::{
+    ItemCollectionMetrics, ReturnItemCollectionMetrics, ReturnValuesOnConditionCheckFailure,
 };
+use extenddb_core::types::{Item, TableKeyInfo, attribute_value_size, extract_key, item_size_bytes, item_to_json};
 use extenddb_storage::TransactWriteOp;
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
@@ -22,7 +22,7 @@ use crate::capacity_helpers;
 pub(crate) enum PreparedOp {
     Put {
         key_info: TableKeyInfo,
-        item: extenddb_core::types::Item,
+        item: Item,
         condition: Option<extenddb_core::expression::Expr>,
         maps: ExpressionMaps,
         return_values_on_ccf: ReturnValuesOnConditionCheckFailure,
@@ -30,7 +30,7 @@ pub(crate) enum PreparedOp {
     },
     Delete {
         key_info: TableKeyInfo,
-        key: extenddb_core::types::Item,
+        key: Item,
         condition: Option<extenddb_core::expression::Expr>,
         maps: ExpressionMaps,
         return_values_on_ccf: ReturnValuesOnConditionCheckFailure,
@@ -38,7 +38,7 @@ pub(crate) enum PreparedOp {
     },
     Update {
         key_info: TableKeyInfo,
-        key: extenddb_core::types::Item,
+        key: Item,
         actions: Vec<UpdateAction>,
         condition: Option<extenddb_core::expression::Expr>,
         maps: ExpressionMaps,
@@ -47,7 +47,7 @@ pub(crate) enum PreparedOp {
     },
     ConditionCheck {
         key_info: TableKeyInfo,
-        key: extenddb_core::types::Item,
+        key: Item,
         condition: extenddb_core::expression::Expr,
         maps: ExpressionMaps,
         return_values_on_ccf: ReturnValuesOnConditionCheckFailure,
@@ -77,14 +77,14 @@ impl PreparedOp {
     /// for the data being written by Update operations.
     pub(crate) fn item_size(&self) -> usize {
         match self {
-            Self::Put { item, .. } => extenddb_core::types::item_size_bytes(item),
+            Self::Put { item, .. } => item_size_bytes(item),
             Self::Delete { key, .. } | Self::ConditionCheck { key, .. } => {
-                extenddb_core::types::item_size_bytes(key)
+                item_size_bytes(key)
             }
             Self::Update { key, maps, .. } => {
                 // Use key size + expression attribute values size as a better
                 // approximation of the data involved in the update.
-                let key_size = extenddb_core::types::item_size_bytes(key);
+                let key_size = item_size_bytes(key);
                 let values_size: usize = maps.values.values().map(attribute_value_size).sum();
                 key_size + values_size
             }
@@ -111,7 +111,7 @@ impl PreparedOp {
         // is also infallible.
         format!(
             "{table}:{}",
-            serde_json::to_string(&extenddb_core::types::item_to_json(&key)).unwrap_or_default()
+            serde_json::to_string(&item_to_json(&key)).unwrap_or_default()
         )
     }
 
@@ -196,7 +196,7 @@ impl PreparedOp {
     pub(crate) fn item_collection_metric(
         &self,
         ricm: ReturnItemCollectionMetrics,
-    ) -> Option<extenddb_core::types::ItemCollectionMetrics> {
+    ) -> Option<ItemCollectionMetrics> {
         let (key_info, item_or_key) = match self {
             Self::Put { key_info, item, .. } => (key_info, item),
             Self::Delete { key_info, key, .. } | Self::Update { key_info, key, .. } => {

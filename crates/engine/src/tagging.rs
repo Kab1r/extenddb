@@ -5,9 +5,10 @@
 
 use aws_sdk_dynamodb_server::output::{TagResourceOutput, UntagResourceOutput};
 use extenddb_core::error::DynamoDbError;
-use extenddb_core::types::{
-    ListTagsOfResourceInput, ListTagsOfResourceOutput, TagResourceInput, UntagResourceInput,
+use aws_sdk_dynamodb_server::input::{
+    ListTagsOfResourceInput, TagResourceInput, UntagResourceInput,
 };
+use aws_sdk_dynamodb_server::output::ListTagsOfResourceOutput;
 
 use crate::OperationContext;
 use crate::sanitize_storage_error;

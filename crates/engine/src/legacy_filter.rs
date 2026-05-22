@@ -12,7 +12,7 @@ use extenddb_core::error::DynamoDbError;
 use extenddb_core::expression::{
     CompareOp, Expr, ExpressionMaps, KeyCondition, PathElement, SortKeyCondition,
 };
-use extenddb_core::types::{AttributeValue, Condition, ConditionalOperator};
+use aws_sdk_dynamodb_server::model::{AttributeValue, Condition, ConditionalOperator};
 
 /// Desugar legacy `KeyConditions` into a `KeyCondition` struct and expression maps.
 ///

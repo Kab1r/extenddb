@@ -6,9 +6,10 @@
 use std::collections::HashMap;
 
 use extenddb_core::expression::{self, ExpressionMaps};
-use extenddb_core::types::{
-    AttributeValue, CancellationReason, Item, ReturnValuesOnConditionCheckFailure,
+use aws_sdk_dynamodb_server::model::{
+    AttributeValue, CancellationReason, ReturnValuesOnConditionCheckFailure,
 };
+use extenddb_core::types::Item;
 use extenddb_core::validation;
 use extenddb_storage::error::StorageError;
 use extenddb_storage::util::pk_to_text;

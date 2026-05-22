@@ -6,10 +6,13 @@
 use std::collections::HashMap;
 
 use extenddb_core::error::DynamoDbError;
-use extenddb_core::types::{
-    DeleteItemInput, DeleteItemOutput, ReturnConsumedCapacity, ReturnItemCollectionMetrics,
-    ReturnValues, ReturnValuesOnConditionCheckFailure, item_size_bytes,
+use aws_sdk_dynamodb_server::input::DeleteItemInput;
+use aws_sdk_dynamodb_server::model::{
+    ReturnConsumedCapacity, ReturnItemCollectionMetrics, ReturnValue as ReturnValues,
+    ReturnValuesOnConditionCheckFailure,
 };
+use aws_sdk_dynamodb_server::output::DeleteItemOutput;
+use extenddb_core::types::item_size_bytes;
 use extenddb_core::validation::{item_to_wire_map, wire_map_to_item};
 
 use crate::OperationContext;
@@ -42,7 +45,7 @@ pub async fn handle_delete_item(
     )?;
 
     // Convert legacy Expected map from AttributeName keys to String keys.
-    let expected_as_str: Option<HashMap<String, extenddb_core::types::ExpectedAttributeValue>> =
+    let expected_as_str: Option<HashMap<String, aws_sdk_dynamodb_server::model::ExpectedAttributeValue>> =
         input.expected.as_ref().map(|m| {
             m.iter()
                 .map(|(k, v)| (k.as_str().to_owned(), v.clone()))

@@ -4,7 +4,8 @@
 //! Shared PostgreSQL error classification helpers.
 
 use aws_sdk_dynamodb_server::model::AttributeName;
-use extenddb_core::types::{CancellationReason, Item};
+use aws_sdk_dynamodb_server::model::CancellationReason;
+use extenddb_core::types::Item;
 
 /// Check if a sqlx error is a unique constraint violation (PG error code 23505).
 pub(crate) fn is_unique_violation(e: &sqlx::Error) -> bool {

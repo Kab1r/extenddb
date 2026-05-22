@@ -7,9 +7,10 @@
 //! index updates within transactions, and async index enqueue for deferred
 //! propagation.
 
-use extenddb_core::types::{
-    AttributeDefinition, Item, KeySchemaElement, Projection, ProjectionType, ScalarAttributeType,
+use aws_sdk_dynamodb_server::model::{
+    AttributeDefinition, KeySchemaElement, Projection, ProjectionType, ScalarAttributeType,
 };
+use extenddb_core::types::Item;
 use extenddb_storage::error::StorageError;
 use extenddb_storage::util::SortKeyValue;
 use extenddb_storage::util::{composite_pk_to_text, parse_sk, sk_column, sk_column_n};

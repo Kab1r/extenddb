@@ -8,7 +8,10 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{AttributeDefinition, BillingMode, GsiInput, KeySchemaElement, ProvisionedThroughput};
+use aws_sdk_dynamodb_server::model::{
+    AttributeDefinition, BillingMode, GlobalSecondaryIndex as GsiInput, KeySchemaElement,
+    ProvisionedThroughput,
+};
 
 // ---------------------------------------------------------------------------
 // Private mirror types used for manual Deserialize impls below.

@@ -12,12 +12,12 @@ use serde_json::Value;
 
 /// Convert a `TableDescription` to a `TableThroughput` for throttle registration.
 pub(crate) fn table_description_to_throughput(
-    desc: &extenddb_core::types::TableDescription,
+    desc: &aws_sdk_dynamodb_server::model::TableDescription,
 ) -> extenddb_core::throttle::TableThroughput {
     let is_on_demand = desc
         .billing_mode_summary
         .as_ref()
-        .is_some_and(|bms| bms.billing_mode == Some(extenddb_core::types::BillingMode::PayPerRequest));
+        .is_some_and(|bms| bms.billing_mode == Some(aws_sdk_dynamodb_server::model::BillingMode::PayPerRequest));
     if is_on_demand {
         extenddb_core::throttle::TableThroughput::on_demand()
     } else {

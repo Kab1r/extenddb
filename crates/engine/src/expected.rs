@@ -11,7 +11,7 @@ use std::collections::HashMap;
 
 use extenddb_core::error::DynamoDbError;
 use extenddb_core::expression::{CompareOp, Expr, ExpressionMaps, PathElement};
-use extenddb_core::types::{AttributeValue, ConditionalOperator, ExpectedAttributeValue};
+use aws_sdk_dynamodb_server::model::{AttributeValue, ConditionalOperator, ExpectedAttributeValue};
 
 /// Desugar a legacy `Expected` map into a condition expression AST and maps.
 ///
@@ -283,7 +283,7 @@ fn next_placeholder(counter: &mut u32) -> String {
 mod tests {
     use super::*;
     use aws_sdk_dynamodb_server::model::ComparisonOperator;
-    use extenddb_core::types::ConditionalOperator;
+    use aws_sdk_dynamodb_server::model::ConditionalOperator;
 
     fn make_expected(
         value: Option<AttributeValue>,

@@ -36,12 +36,19 @@ use std::sync::Arc;
 use futures::future::BoxFuture;
 
 use extenddb_core::expression::{Expr, ExpressionMaps, KeyCondition, UpdateAction};
-use extenddb_core::types::{
-    CreateTableInput, DeleteTableInput, DescribeStreamInput, DescribeTableInput, IndexInfo, Item,
-    ListTablesInput, ListTablesOutput, StreamDescription, StreamRecord, StreamSummary,
-    StreamViewType, TableDescription, TableKeyInfo, Tag, TimeToLiveDescription, UpdateTableInput,
-    UserIdentity,
+use aws_sdk_dynamodb_server::input::{
+    CreateTableInput, DeleteTableInput, DescribeTableInput, ListTablesInput, UpdateTableInput,
 };
+use aws_sdk_dynamodb_server::model::{
+    BackupDescription, BackupDetails, BackupSummary, ContinuousBackupsDescription,
+    StreamViewType, TableDescription, Tag, TimeToLiveDescription,
+};
+use aws_sdk_dynamodb_server::output::ListTablesOutput;
+use aws_sdk_dynamodbstreams_server::input::DescribeStreamInput;
+use aws_sdk_dynamodbstreams_server::model::{
+    Identity as UserIdentity, Record as StreamRecord, Stream as StreamSummary, StreamDescription,
+};
+use extenddb_core::types::{IndexInfo, Item, TableKeyInfo};
 
 use error::StorageError;
 
@@ -500,26 +507,26 @@ pub trait BackupEngine: Send + Sync {
         account_id: &str,
         table_name: &str,
         backup_name: &str,
-    ) -> BoxFuture<'_, Result<extenddb_core::types::BackupDetails, StorageError>>;
+    ) -> BoxFuture<'_, Result<BackupDetails, StorageError>>;
 
     /// Describe a backup by ARN.
     fn describe_backup(
         &self,
         backup_arn: &str,
-    ) -> BoxFuture<'_, Result<extenddb_core::types::BackupDescription, StorageError>>;
+    ) -> BoxFuture<'_, Result<BackupDescription, StorageError>>;
 
     /// List backups for a table.
     fn list_backups(
         &self,
         account_id: &str,
         table_name: Option<&str>,
-    ) -> BoxFuture<'_, Result<Vec<extenddb_core::types::BackupSummary>, StorageError>>;
+    ) -> BoxFuture<'_, Result<Vec<BackupSummary>, StorageError>>;
 
     /// Delete a backup by ARN.
     fn delete_backup(
         &self,
         backup_arn: &str,
-    ) -> BoxFuture<'_, Result<extenddb_core::types::BackupDescription, StorageError>>;
+    ) -> BoxFuture<'_, Result<BackupDescription, StorageError>>;
 
     /// Restore a table from a backup.
     fn restore_table_from_backup(
@@ -534,7 +541,7 @@ pub trait BackupEngine: Send + Sync {
         &self,
         account_id: &str,
         table_name: &str,
-    ) -> BoxFuture<'_, Result<extenddb_core::types::ContinuousBackupsDescription, StorageError>>;
+    ) -> BoxFuture<'_, Result<ContinuousBackupsDescription, StorageError>>;
 
     /// Update continuous backups (enable/disable PITR).
     fn update_continuous_backups(
@@ -542,7 +549,7 @@ pub trait BackupEngine: Send + Sync {
         account_id: &str,
         table_name: &str,
         pitr_enabled: bool,
-    ) -> BoxFuture<'_, Result<extenddb_core::types::ContinuousBackupsDescription, StorageError>>;
+    ) -> BoxFuture<'_, Result<ContinuousBackupsDescription, StorageError>>;
 
     /// Restore a table to a point in time.
     // TODO(cleanup): This method is unreachable — the engine handler returns

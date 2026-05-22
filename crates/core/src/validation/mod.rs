@@ -6,11 +6,14 @@ use std::collections::HashMap;
 
 use crate::error::{DynamoDbError, ErrorMessageKey, error_message};
 use crate::limits::LimitsConfig;
-use crate::types::{
-    AttributeDefinition, AttributeValue, BillingMode, CreateTableInput, DeleteItemInput,
-    GetItemInput, Item, KeySchemaElement, KeyType, PutItemInput, ReturnValues, ScalarAttributeType,
-    UpdateItemInput, item_size_bytes,
+use aws_sdk_dynamodb_server::input::{
+    CreateTableInput, DeleteItemInput, GetItemInput, PutItemInput, UpdateItemInput,
 };
+use aws_sdk_dynamodb_server::model::{
+    AttributeDefinition, AttributeValue, BillingMode, KeySchemaElement, KeyType,
+    ReturnValue as ReturnValues, ScalarAttributeType,
+};
+use crate::types::{Item, item_size_bytes};
 use aws_sdk_dynamodb_server::model::{AttributeName, KeySchema};
 
 /// Convert a wire `HashMap<AttributeName, AttributeValue>` to an internal `Item`
@@ -931,7 +934,7 @@ mod tests {
     use aws_sdk_dynamodb_server::model::{
         IndexName, KeySchemaAttributeName, KeySchema as WireKeySchema, Projection, ProjectionType,
     };
-    use crate::types::{GsiInput, ProvisionedThroughput};
+    use aws_sdk_dynamodb_server::model::{GlobalSecondaryIndex as GsiInput, ProvisionedThroughput};
 
     fn ksn(name: &str) -> KeySchemaAttributeName {
         KeySchemaAttributeName::try_from(name.to_owned()).unwrap()

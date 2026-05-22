@@ -7,9 +7,10 @@
 //! parameter binding for `Query` and `Scan` operations.
 
 use extenddb_core::expression::{self, Expr, ExpressionMaps, KeyCondition, SortKeyCondition};
-use extenddb_core::types::{
-    AttributeDefinition, AttributeValue, Item, KeySchemaElement, ScalarAttributeType, extract_key,
+use aws_sdk_dynamodb_server::model::{
+    AttributeDefinition, AttributeValue, KeySchemaElement, ScalarAttributeType,
 };
+use extenddb_core::types::{Item, extract_key};
 use extenddb_storage::error::StorageError;
 use extenddb_storage::util::SortKeyValue;
 use extenddb_storage::util::{parse_sk, pk_to_text, sk_info};

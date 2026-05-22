@@ -7,7 +7,8 @@
 //! Partition keys are stored as TEXT. Sort keys use typed columns (`sk_s`, `sk_n`, `sk_b`)
 //! for correct ordering. The full item is stored as JSONB in `item_data`.
 
-use extenddb_core::types::{AttributeDefinition, Item, KeySchemaElement, ScalarAttributeType};
+use aws_sdk_dynamodb_server::model::{AttributeDefinition, KeySchemaElement, ScalarAttributeType};
+use extenddb_core::types::Item;
 use extenddb_storage::error::StorageError;
 
 /// SQL table name for a Virtual `DynamoDB` table.
@@ -32,7 +33,7 @@ pub(crate) fn all_sort_key_info<'a>(
 ) -> Vec<(&'a str, ScalarAttributeType)> {
     key_schema
         .iter()
-        .filter(|ks| ks.key_type == extenddb_core::types::KeyType::Range)
+        .filter(|ks| ks.key_type == aws_sdk_dynamodb_server::model::KeyType::Range)
         .filter_map(|ks| {
             attr_defs
                 .iter()

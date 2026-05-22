@@ -12,7 +12,10 @@ use extenddb_core::error::DynamoDbError;
 use extenddb_core::expression::{
     apply_projection, parse_projection, tokenize_for, validate_no_reserved_words,
 };
-use extenddb_core::types::{GetItemInput, GetItemOutput, ReturnConsumedCapacity, item_size_bytes};
+use aws_sdk_dynamodb_server::input::GetItemInput;
+use aws_sdk_dynamodb_server::model::ReturnConsumedCapacity;
+use aws_sdk_dynamodb_server::output::GetItemOutput;
+use extenddb_core::types::item_size_bytes;
 use extenddb_core::validation::{item_to_wire_map, wire_map_to_item};
 
 use crate::OperationContext;

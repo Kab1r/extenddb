@@ -14,7 +14,8 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use extenddb_core::types::{AttributeDefinition, Item, KeySchemaElement, Projection};
+use aws_sdk_dynamodb_server::model::{AttributeDefinition, KeySchemaElement, Projection};
+use extenddb_core::types::Item;
 use extenddb_storage::error::StorageError;
 use sqlx::PgPool;
 use tokio::sync::{Mutex, Notify};

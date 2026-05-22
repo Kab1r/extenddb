@@ -4,11 +4,13 @@
 //! `create_table` implementation for `PostgresEngine`.
 
 use aws_sdk_dynamodb_server::model::{IndexStatus, StreamArn, TableId, TableName};
-use extenddb_core::types::{
-    BillingMode, BillingModeSummary, CreateTableInput, GsiDescription, LsiDescription,
+use aws_sdk_dynamodb_server::input::CreateTableInput;
+use aws_sdk_dynamodb_server::model::{
+    BillingMode, BillingModeSummary, GlobalSecondaryIndexDescription as GsiDescription,
+    LocalSecondaryIndexDescription as LsiDescription,
     ProvisionedThroughputDescription, TableDescription, TableStatus,
-    catalog_serde,
 };
+use extenddb_core::types::catalog_serde;
 use extenddb_storage::error::StorageError;
 use extenddb_storage::util::{index_arn, stream_arn, table_arn};
 

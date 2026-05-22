@@ -11,9 +11,8 @@ use extenddb_core::error::DynamoDbError;
 use extenddb_core::expression::{
     Expr, ExpressionMaps, PathElement, apply_projection, evaluate_condition,
 };
-use extenddb_core::types::{
-    IndexInfo, Item, KeySchemaElement, Select, extract_key, item_size_bytes,
-};
+use aws_sdk_dynamodb_server::model::{KeySchemaElement, Select};
+use extenddb_core::types::{IndexInfo, Item, extract_key, item_size_bytes};
 
 use crate::index_helpers::apply_index_projection;
 

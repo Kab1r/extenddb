@@ -14,11 +14,13 @@ use extenddb_core::expression::{
     ExpressionMaps, PathElement, UpdateAction, parse_update_from, tokenize_for,
     validate_no_reserved_words,
 };
-use extenddb_core::types::{
-    AttributeValue, AttributeValueUpdate, Item, ReturnConsumedCapacity,
-    ReturnItemCollectionMetrics, ReturnValues, ReturnValuesOnConditionCheckFailure, TableKeyInfo,
-    UpdateItemInput, UpdateItemOutput, item_size_bytes,
+use aws_sdk_dynamodb_server::input::UpdateItemInput;
+use aws_sdk_dynamodb_server::model::{
+    AttributeValue, AttributeValueUpdate, ReturnConsumedCapacity, ReturnItemCollectionMetrics,
+    ReturnValue as ReturnValues, ReturnValuesOnConditionCheckFailure,
 };
+use aws_sdk_dynamodb_server::output::UpdateItemOutput;
+use extenddb_core::types::{Item, TableKeyInfo, item_size_bytes};
 use extenddb_core::validation::{item_to_wire_map, wire_map_to_item};
 
 use crate::OperationContext;
@@ -95,7 +97,7 @@ pub async fn handle_update_item(
     )?;
 
     // Convert legacy Expected map from AttributeName keys to String keys.
-    let expected_as_str: Option<HashMap<String, extenddb_core::types::ExpectedAttributeValue>> =
+    let expected_as_str: Option<HashMap<String, aws_sdk_dynamodb_server::model::ExpectedAttributeValue>> =
         input.expected.as_ref().map(|m| {
             m.iter()
                 .map(|(k, v)| (k.as_str().to_owned(), v.clone()))

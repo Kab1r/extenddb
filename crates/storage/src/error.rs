@@ -1,6 +1,7 @@
 // Copyright 2026 ExtendDB contributors
 // SPDX-License-Identifier: Apache-2.0
-use extenddb_core::types::{CancellationReason, Item};
+use aws_sdk_dynamodb_server::model::CancellationReason;
+use extenddb_core::types::Item;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StorageError {

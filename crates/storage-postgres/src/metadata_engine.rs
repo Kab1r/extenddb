@@ -6,7 +6,8 @@
 use aws_sdk_dynamodb_server::model::{
     TagKeyString, TagValueString, TimeToLiveAttributeName,
 };
-use extenddb_core::types::{Item, Tag, TimeToLiveDescription, TimeToLiveStatus};
+use aws_sdk_dynamodb_server::model::{Tag, TimeToLiveDescription, TimeToLiveStatus};
+use extenddb_core::types::Item;
 use extenddb_storage::MetadataEngine;
 use extenddb_storage::error::StorageError;
 use futures::future::BoxFuture;

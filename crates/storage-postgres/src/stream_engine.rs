@@ -4,10 +4,11 @@
 //! `StreamEngine` trait implementation for `PostgresEngine`.
 
 use aws_sdk_dynamodb_server::model::KeyType as DdbKeyType;
-use extenddb_core::types::{
-    SequenceNumberRange, Shard, StreamDescription, StreamRecord, StreamStatus, StreamSummary,
-    catalog_serde,
+use aws_sdk_dynamodbstreams_server::model::{
+    Record as StreamRecord, SequenceNumberRange, Shard, Stream as StreamSummary, StreamDescription,
+    StreamStatus,
 };
+use extenddb_core::types::catalog_serde;
 use extenddb_storage::StreamEngine;
 use extenddb_storage::error::StorageError;
 use extenddb_storage::util::{parse_stream_arn, stream_arn};
@@ -182,7 +183,7 @@ impl StreamEngine for PostgresEngine {
     fn describe_stream(
         &self,
         account_id: &str,
-        input: &extenddb_core::types::DescribeStreamInput,
+        input: &aws_sdk_dynamodbstreams_server::input::DescribeStreamInput,
     ) -> BoxFuture<'_, Result<StreamDescription, StorageError>> {
         let account_id = account_id.to_string();
         let stream_arn_str = input.stream_arn.as_str().to_owned();

@@ -8,10 +8,12 @@ use std::collections::{HashMap, HashSet};
 use aws_sdk_dynamodb_server::model::TableArn;
 use extenddb_core::error::DynamoDbError;
 use extenddb_core::expression::parse_update;
-use extenddb_core::types::{
+use aws_sdk_dynamodb_server::input::TransactWriteItemsInput;
+use aws_sdk_dynamodb_server::model::{
     ReturnConsumedCapacity, ReturnItemCollectionMetrics, ReturnValuesOnConditionCheckFailure,
-    TransactWriteItem, TransactWriteItemsInput, TransactWriteItemsOutput,
+    TransactWriteItem,
 };
+use aws_sdk_dynamodb_server::output::TransactWriteItemsOutput;
 use extenddb_core::validation::{
     validate_attribute_name_sizes, validate_item_size, validate_key_sizes, wire_map_to_item,
 };
@@ -179,7 +181,7 @@ pub async fn handle_transact_write_items(
     let ricm = input
         .return_item_collection_metrics
         .unwrap_or(ReturnItemCollectionMetrics::None);
-    let mut all_icm: HashMap<TableArn, Vec<extenddb_core::types::ItemCollectionMetrics>> =
+    let mut all_icm: HashMap<TableArn, Vec<aws_sdk_dynamodb_server::model::ItemCollectionMetrics>> =
         HashMap::new();
     for p in &prepared {
         if let Some(m) = p.item_collection_metric(ricm.clone()) {

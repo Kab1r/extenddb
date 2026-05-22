@@ -6,10 +6,10 @@
 use aws_sdk_dynamodb_server::model::ItemResponseList;
 use extenddb_core::error::DynamoDbError;
 use extenddb_core::expression::{apply_projection, parse_projection, tokenize_for};
-use extenddb_core::types::{
-    ItemResponse, ReturnConsumedCapacity, TransactGetItemsInput, TransactGetItemsOutput,
-    item_size_bytes,
-};
+use aws_sdk_dynamodb_server::input::TransactGetItemsInput;
+use aws_sdk_dynamodb_server::model::{ItemResponse, ReturnConsumedCapacity};
+use aws_sdk_dynamodb_server::output::TransactGetItemsOutput;
+use extenddb_core::types::item_size_bytes;
 use extenddb_core::validation::{item_to_wire_map, wire_map_to_item};
 use extenddb_storage::TransactGetOp;
 

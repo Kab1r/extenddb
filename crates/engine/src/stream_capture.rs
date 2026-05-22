@@ -8,7 +8,8 @@
 //! `stream_view_type` helper to check whether a table has streams enabled
 //! and determine the view type.
 
-use extenddb_core::types::{StreamViewType, TableKeyInfo};
+use aws_sdk_dynamodb_server::model::StreamViewType;
+use extenddb_core::types::TableKeyInfo;
 
 /// Return the stream view type if the table has streams enabled.
 ///

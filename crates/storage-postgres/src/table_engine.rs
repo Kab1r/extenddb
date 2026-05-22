@@ -6,10 +6,10 @@
 use futures::future::BoxFuture;
 
 use aws_sdk_dynamodb_server::model::TableName;
-use extenddb_core::types::{
-    CreateTableInput, DeleteTableInput, DescribeTableInput, IndexInfo, ListTablesInput,
-    ListTablesOutput, TableDescription, TableKeyInfo,
-};
+use aws_sdk_dynamodb_server::input::{CreateTableInput, DeleteTableInput, DescribeTableInput, ListTablesInput};
+use aws_sdk_dynamodb_server::model::TableDescription;
+use aws_sdk_dynamodb_server::output::ListTablesOutput;
+use extenddb_core::types::{IndexInfo, TableKeyInfo};
 use extenddb_storage::TableEngine;
 use extenddb_storage::error::StorageError;
 
@@ -155,7 +155,7 @@ impl TableEngine for PostgresEngine {
     fn update_table(
         &self,
         account_id: &str,
-        input: extenddb_core::types::UpdateTableInput,
+        input: aws_sdk_dynamodb_server::input::UpdateTableInput,
     ) -> BoxFuture<'_, Result<TableDescription, StorageError>> {
         let account_id = account_id.to_string();
         Box::pin(async move { self.update_table_impl(&account_id, input).await })

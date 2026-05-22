@@ -8,10 +8,12 @@ use std::collections::HashMap;
 use aws_sdk_dynamodb_server::model::TableArn;
 use extenddb_core::error::DynamoDbError;
 use extenddb_core::expression::ExpressionMaps;
-use extenddb_core::types::{
-    BatchWriteItemInput, BatchWriteItemOutput, Item, KeySchemaElement, ReturnConsumedCapacity,
-    ReturnItemCollectionMetrics, WriteRequest, extract_key, item_size_bytes,
+use aws_sdk_dynamodb_server::input::BatchWriteItemInput;
+use aws_sdk_dynamodb_server::model::{
+    KeySchemaElement, ReturnConsumedCapacity, ReturnItemCollectionMetrics, WriteRequest,
 };
+use aws_sdk_dynamodb_server::output::BatchWriteItemOutput;
+use extenddb_core::types::{Item, extract_key, item_size_bytes};
 use extenddb_core::validation::{
     validate_attribute_name_sizes, validate_batch_item_keys, validate_batch_key_only,
     validate_item_size, validate_key_sizes, wire_map_to_item,
@@ -101,7 +103,7 @@ pub async fn handle_batch_write_item(
     }
 
     let empty_maps = ExpressionMaps::default();
-    let mut all_icm: HashMap<TableArn, Vec<extenddb_core::types::ItemCollectionMetrics>> =
+    let mut all_icm: HashMap<TableArn, Vec<aws_sdk_dynamodb_server::model::ItemCollectionMetrics>> =
         HashMap::new();
     let mut total_wcu: f64 = 0.0;
     let mut per_table_wcu: HashMap<String, f64> = HashMap::new();

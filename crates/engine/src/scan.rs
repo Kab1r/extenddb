@@ -8,10 +8,10 @@ use std::collections::HashMap;
 use aws_sdk_dynamodb_server::model::AttributeName;
 use extenddb_core::error::DynamoDbError;
 use extenddb_core::expression::{ExpressionMaps, parse_projection, tokenize_with_limit};
-use extenddb_core::types::{
-    ConditionalOperator, IndexType, ReturnConsumedCapacity, ScanInput, ScanOutput, Select,
-    TableKeyInfo, extract_key, item_size_bytes,
-};
+use aws_sdk_dynamodb_server::input::ScanInput;
+use aws_sdk_dynamodb_server::model::{ConditionalOperator, ReturnConsumedCapacity, Select};
+use aws_sdk_dynamodb_server::output::ScanOutput;
+use extenddb_core::types::{IndexType, TableKeyInfo, extract_key, item_size_bytes};
 use extenddb_core::validation::{item_to_wire_map, wire_map_to_item};
 
 use crate::OperationContext;
@@ -173,7 +173,7 @@ pub async fn handle_scan(
     let (filter, filter_maps) = if let Some(ref sf) = input.scan_filter {
         if !sf.is_empty() {
             // Convert HashMap<AttributeName, Condition> → HashMap<String, Condition>
-            let sf_str: HashMap<String, extenddb_core::types::Condition> = sf
+            let sf_str: HashMap<String, aws_sdk_dynamodb_server::model::Condition> = sf
                 .iter()
                 .map(|(k, v)| (k.as_str().to_owned(), v.clone()))
                 .collect();

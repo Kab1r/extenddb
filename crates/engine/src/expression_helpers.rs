@@ -12,7 +12,7 @@ use extenddb_core::expression::{
     validate_no_reserved_words,
 };
 use extenddb_core::limits::LimitsConfig;
-use extenddb_core::types::{AttributeValue, ConditionalOperator, ExpectedAttributeValue};
+use aws_sdk_dynamodb_server::model::{AttributeValue, ConditionalOperator, ExpectedAttributeValue};
 
 use crate::expected::desugar_expected;
 

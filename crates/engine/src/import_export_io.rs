@@ -12,7 +12,8 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use extenddb_core::error::DynamoDbError;
-use extenddb_core::types::{AttributeValue, InputFormat, Item};
+use aws_sdk_dynamodb_server::model::AttributeValue;
+use extenddb_core::types::{InputFormat, Item};
 
 /// Read items from a file in the specified format.
 pub(crate) fn read_items(

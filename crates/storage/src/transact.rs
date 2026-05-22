@@ -5,7 +5,8 @@
 //! `DataEngine::transact_write_items`.
 
 use extenddb_core::expression::{Expr, ExpressionMaps, UpdateAction};
-use extenddb_core::types::{Item, ReturnValuesOnConditionCheckFailure, TableKeyInfo};
+use aws_sdk_dynamodb_server::model::ReturnValuesOnConditionCheckFailure;
+use extenddb_core::types::{Item, TableKeyInfo};
 
 use crate::StreamCapture;
 

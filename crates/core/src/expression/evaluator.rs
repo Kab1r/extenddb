@@ -11,7 +11,7 @@ use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 use crate::error::DynamoDbError;
-use crate::types::AttributeValue;
+use aws_sdk_dynamodb_server::model::AttributeValue;
 
 use super::ast::{CompareOp, Expr, PathElement};
 use super::resolver::{ExpressionMaps, resolve_path};

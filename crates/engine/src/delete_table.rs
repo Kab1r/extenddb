@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use extenddb_core::error::DynamoDbError;
-use extenddb_core::types::{DeleteTableInput, DeleteTableOutput};
+use aws_sdk_dynamodb_server::input::DeleteTableInput;
+use aws_sdk_dynamodb_server::output::DeleteTableOutput;
 use extenddb_core::validation::validate_table_name;
 
 use crate::OperationContext;

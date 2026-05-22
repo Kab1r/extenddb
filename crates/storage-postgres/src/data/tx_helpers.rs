@@ -6,10 +6,9 @@
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use extenddb_core::types::{
-    AttributeValue, Item, StreamEventName, StreamRecord, StreamViewType,
-    TableKeyInfo, catalog_serde, item_size_bytes, item_to_json,
-};
+use aws_sdk_dynamodb_server::model::{AttributeValue, StreamViewType};
+use aws_sdk_dynamodbstreams_server::model::{OperationType as StreamEventName, Record as StreamRecord};
+use extenddb_core::types::{Item, TableKeyInfo, catalog_serde, item_size_bytes, item_to_json};
 use extenddb_storage::StreamCapture;
 use extenddb_storage::error::StorageError;
 use extenddb_storage::util::{SortKeyValue, parse_sk, pk_to_text, sk_column, sk_info};

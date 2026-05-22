@@ -3,10 +3,9 @@
 
 //! `update_table` implementation for `PostgresEngine`.
 
-use extenddb_core::types::{
-    AttributeDefinition, BillingMode, KeySchemaElement, TableDescription, UpdateTableInput,
-    catalog_serde,
-};
+use aws_sdk_dynamodb_server::input::UpdateTableInput;
+use aws_sdk_dynamodb_server::model::{AttributeDefinition, BillingMode, KeySchemaElement, TableDescription};
+use extenddb_core::types::catalog_serde;
 use extenddb_storage::error::StorageError;
 
 use crate::PostgresEngine;

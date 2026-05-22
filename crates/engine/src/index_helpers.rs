@@ -3,7 +3,8 @@
 
 //! Shared helpers for secondary index operations in the engine layer.
 
-use extenddb_core::types::{IndexInfo, Item, KeySchemaElement, ProjectionType};
+use aws_sdk_dynamodb_server::model::{KeySchemaElement, ProjectionType};
+use extenddb_core::types::{IndexInfo, Item};
 
 /// Build the combined key schema for `LastEvaluatedKey` extraction.
 ///
