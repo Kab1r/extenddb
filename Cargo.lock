@@ -3993,6 +3993,42 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b8848ee67ecc8aedbaf3e4122217aff892639231befc6a1b58d29fff4c2cabaa"
 
 [[patch.unused]]
+name = "aws-smithy-async"
+version = "1.2.14"
+
+[[patch.unused]]
+name = "aws-smithy-cbor"
+version = "0.61.8"
+
+[[patch.unused]]
+name = "aws-smithy-checksums"
+version = "0.64.8"
+
+[[patch.unused]]
+name = "aws-smithy-compression"
+version = "0.1.6"
+
+[[patch.unused]]
+name = "aws-smithy-dns"
+version = "0.1.12"
+
+[[patch.unused]]
+name = "aws-smithy-eventstream"
+version = "0.60.20"
+
+[[patch.unused]]
+name = "aws-smithy-experimental"
+version = "0.2.4"
+
+[[patch.unused]]
+name = "aws-smithy-http"
+version = "0.63.6"
+
+[[patch.unused]]
+name = "aws-smithy-http-client"
+version = "1.1.12"
+
+[[patch.unused]]
 name = "aws-smithy-http-server"
 version = "0.66.4"
 
@@ -4003,3 +4039,59 @@ version = "0.1.2"
 [[patch.unused]]
 name = "aws-smithy-http-server-metrics-macro"
 version = "0.1.1"
+
+[[patch.unused]]
+name = "aws-smithy-json"
+version = "0.62.6"
+
+[[patch.unused]]
+name = "aws-smithy-legacy-http"
+version = "0.62.15"
+
+[[patch.unused]]
+name = "aws-smithy-legacy-http-server"
+version = "0.65.14"
+
+[[patch.unused]]
+name = "aws-smithy-mocks"
+version = "0.2.6"
+
+[[patch.unused]]
+name = "aws-smithy-observability"
+version = "0.2.6"
+
+[[patch.unused]]
+name = "aws-smithy-protocol-test"
+version = "0.63.14"
+
+[[patch.unused]]
+name = "aws-smithy-query"
+version = "0.60.15"
+
+[[patch.unused]]
+name = "aws-smithy-runtime"
+version = "1.11.3"
+
+[[patch.unused]]
+name = "aws-smithy-runtime-api"
+version = "1.12.1"
+
+[[patch.unused]]
+name = "aws-smithy-runtime-api-macros"
+version = "1.0.0"
+
+[[patch.unused]]
+name = "aws-smithy-schema"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "aws-smithy-types"
+version = "1.4.8"
+
+[[patch.unused]]
+name = "aws-smithy-types-convert"
+version = "0.60.14"
+
+[[patch.unused]]
+name = "aws-smithy-xml"
+version = "0.60.15"

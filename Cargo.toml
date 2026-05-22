@@ -95,11 +95,34 @@ zeroize = { version = "1.8", features = ["derive"] }
 aws-sdk-dynamodb-server = { path = "../aws-community-server-sdk-rust/crates/servers/dynamodb" }
 aws-sdk-dynamodbstreams-server = { path = "../aws-community-server-sdk-rust/crates/servers/dynamodbstreams" }
 
-# Patch aws-smithy-http-server to use the same fork the generated crates were built
-# against. Without this, transitive version resolution would pull in the published
-# 0.66.4 from crates.io, which lacks the server-codegen fixes our generated crates
-# rely on. See docs/integration-with-aws-community-server-sdk.md.
+# Patch the full smithy-rs runtime to the same fork our generated crates were
+# built against. Without this, transitive resolution duplicates these crates
+# from crates.io, producing type-identity mismatches at link time. See
+# docs/integration-with-aws-community-server-sdk.md.
 [patch.crates-io]
+aws-smithy-async = { path = "../aws-community-server-sdk-rust/vendor/smithy-rs/rust-runtime/aws-smithy-async" }
+aws-smithy-cbor = { path = "../aws-community-server-sdk-rust/vendor/smithy-rs/rust-runtime/aws-smithy-cbor" }
+aws-smithy-checksums = { path = "../aws-community-server-sdk-rust/vendor/smithy-rs/rust-runtime/aws-smithy-checksums" }
+aws-smithy-compression = { path = "../aws-community-server-sdk-rust/vendor/smithy-rs/rust-runtime/aws-smithy-compression" }
+aws-smithy-dns = { path = "../aws-community-server-sdk-rust/vendor/smithy-rs/rust-runtime/aws-smithy-dns" }
+aws-smithy-eventstream = { path = "../aws-community-server-sdk-rust/vendor/smithy-rs/rust-runtime/aws-smithy-eventstream" }
+aws-smithy-experimental = { path = "../aws-community-server-sdk-rust/vendor/smithy-rs/rust-runtime/aws-smithy-experimental" }
+aws-smithy-http = { path = "../aws-community-server-sdk-rust/vendor/smithy-rs/rust-runtime/aws-smithy-http" }
+aws-smithy-http-client = { path = "../aws-community-server-sdk-rust/vendor/smithy-rs/rust-runtime/aws-smithy-http-client" }
 aws-smithy-http-server = { path = "../aws-community-server-sdk-rust/vendor/smithy-rs/rust-runtime/aws-smithy-http-server" }
 aws-smithy-http-server-metrics = { path = "../aws-community-server-sdk-rust/vendor/smithy-rs/rust-runtime/aws-smithy-http-server-metrics" }
 aws-smithy-http-server-metrics-macro = { path = "../aws-community-server-sdk-rust/vendor/smithy-rs/rust-runtime/aws-smithy-http-server-metrics-macro" }
+aws-smithy-json = { path = "../aws-community-server-sdk-rust/vendor/smithy-rs/rust-runtime/aws-smithy-json" }
+aws-smithy-legacy-http = { path = "../aws-community-server-sdk-rust/vendor/smithy-rs/rust-runtime/aws-smithy-legacy-http" }
+aws-smithy-legacy-http-server = { path = "../aws-community-server-sdk-rust/vendor/smithy-rs/rust-runtime/aws-smithy-legacy-http-server" }
+aws-smithy-mocks = { path = "../aws-community-server-sdk-rust/vendor/smithy-rs/rust-runtime/aws-smithy-mocks" }
+aws-smithy-observability = { path = "../aws-community-server-sdk-rust/vendor/smithy-rs/rust-runtime/aws-smithy-observability" }
+aws-smithy-protocol-test = { path = "../aws-community-server-sdk-rust/vendor/smithy-rs/rust-runtime/aws-smithy-protocol-test" }
+aws-smithy-query = { path = "../aws-community-server-sdk-rust/vendor/smithy-rs/rust-runtime/aws-smithy-query" }
+aws-smithy-runtime = { path = "../aws-community-server-sdk-rust/vendor/smithy-rs/rust-runtime/aws-smithy-runtime" }
+aws-smithy-runtime-api = { path = "../aws-community-server-sdk-rust/vendor/smithy-rs/rust-runtime/aws-smithy-runtime-api" }
+aws-smithy-runtime-api-macros = { path = "../aws-community-server-sdk-rust/vendor/smithy-rs/rust-runtime/aws-smithy-runtime-api-macros" }
+aws-smithy-schema = { path = "../aws-community-server-sdk-rust/vendor/smithy-rs/rust-runtime/aws-smithy-schema" }
+aws-smithy-types = { path = "../aws-community-server-sdk-rust/vendor/smithy-rs/rust-runtime/aws-smithy-types" }
+aws-smithy-types-convert = { path = "../aws-community-server-sdk-rust/vendor/smithy-rs/rust-runtime/aws-smithy-types-convert" }
+aws-smithy-xml = { path = "../aws-community-server-sdk-rust/vendor/smithy-rs/rust-runtime/aws-smithy-xml" }
