@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 pub mod number;
 
+use std::collections::HashMap;
+
 use crate::error::{DynamoDbError, ErrorMessageKey, error_message};
 use crate::limits::LimitsConfig;
 use crate::types::{
@@ -9,6 +11,19 @@ use crate::types::{
     GetItemInput, Item, KeySchemaElement, KeyType, PutItemInput, ReturnValues, ScalarAttributeType,
     UpdateItemInput, item_size_bytes,
 };
+use aws_sdk_dynamodb_server::model::{AttributeName, KeySchema};
+
+/// Convert a wire `HashMap<AttributeName, AttributeValue>` to an internal `Item`
+/// (`BTreeMap<String, AttributeValue>`).
+///
+/// Used at the validator boundary so that the existing internal helpers
+/// (`item_size_bytes`, `validate_item_keys`, etc.) keep their `&Item` signatures
+/// and engine/storage code is not affected.
+fn wire_map_to_item(map: &HashMap<AttributeName, AttributeValue>) -> Item {
+    map.iter()
+        .map(|(k, v)| (k.as_str().to_owned(), v.clone()))
+        .collect()
+}
 
 /// Validate a table name per Virtual `DynamoDB` rules.
 /// REQ-LIM-020: 3-255 chars. REQ-LIM-021: [a-zA-Z0-9_.-]
@@ -90,7 +105,7 @@ pub fn validate_create_table(
     input: &CreateTableInput,
     limits: &LimitsConfig,
 ) -> Result<(), DynamoDbError> {
-    validate_table_name(&input.table_name, limits)?;
+    validate_table_name(input.table_name.as_str(), limits)?;
     validate_key_schema(input, limits.allow_multipart_table_keys)?;
     validate_gsi_key_schemas(input)?;
     validate_lsi_key_schemas(input)?;
@@ -105,8 +120,9 @@ pub fn validate_create_table(
 }
 
 /// Format KeySchema elements in DynamoDB's Java-toString style for error messages.
-fn format_key_schema_value(ks: &[KeySchemaElement]) -> String {
+fn format_key_schema_value(ks: &KeySchema) -> String {
     let elements: Vec<String> = ks
+        .inner()
         .iter()
         .map(|e| {
             let kt = match e.key_type {
@@ -115,7 +131,7 @@ fn format_key_schema_value(ks: &[KeySchemaElement]) -> String {
             };
             format!(
                 "KeySchemaElement(attributeName={}, keyType={})",
-                e.attribute_name, kt
+                e.attribute_name.as_str(), kt
             )
         })
         .collect();
@@ -129,13 +145,19 @@ fn validate_key_schema(
     input: &CreateTableInput,
     allow_multipart: bool,
 ) -> Result<(), DynamoDbError> {
-    if input.key_schema.is_empty() {
+    let key_schema = input
+        .key_schema
+        .as_ref()
+        .expect("key_schema validated by smithy framework");
+    let ks_inner = key_schema.inner();
+
+    if ks_inner.is_empty() {
         return Err(DynamoDbError::ValidationException(error_message(
             ErrorMessageKey::KeySchemaTooMany,
             &[],
         )));
     }
-    if input.key_schema[0].key_type != KeyType::Hash {
+    if ks_inner[0].key_type != KeyType::Hash {
         return Err(DynamoDbError::ValidationException(error_message(
             ErrorMessageKey::KeySchemaFirstNotHash,
             &[],
@@ -143,23 +165,23 @@ fn validate_key_schema(
     }
 
     if allow_multipart {
-        validate_multipart_key_schema(&input.key_schema, "table")?;
+        validate_multipart_key_schema(ks_inner.as_slice(), "table")?;
     } else {
         // Standard DynamoDB: 1 HASH + optional 1 RANGE
-        if input.key_schema.len() > 2 {
-            let ks_repr = format_key_schema_value(&input.key_schema);
+        if ks_inner.len() > 2 {
+            let ks_repr = format_key_schema_value(key_schema);
             return Err(DynamoDbError::ValidationException(format!(
                 "1 validation error detected: Value '{ks_repr}' at 'keySchema' failed to satisfy constraint: \
                  Member must have length less than or equal to 2"
             )));
         }
-        if input.key_schema.len() == 2 {
-            if input.key_schema[1].key_type != KeyType::Range {
+        if ks_inner.len() == 2 {
+            if ks_inner[1].key_type != KeyType::Range {
                 return Err(DynamoDbError::ValidationException(
                     "Second KeySchemaElement is not a RANGE type".to_owned(),
                 ));
             }
-            if input.key_schema[0].attribute_name == input.key_schema[1].attribute_name {
+            if ks_inner[0].attribute_name.as_str() == ks_inner[1].attribute_name.as_str() {
                 return Err(DynamoDbError::ValidationException(
                     "Invalid KeySchema: Some index key attribute have no definition".to_owned(),
                 ));
@@ -222,23 +244,24 @@ fn validate_multipart_key_schema(
 /// Validate GSI key schemas: 1–4 HASH elements followed by 0–4 RANGE elements.
 /// Multi-part keys are always allowed on GSIs.
 fn validate_gsi_key_schemas(input: &CreateTableInput) -> Result<(), DynamoDbError> {
-    let Some(gsis) = &input.global_secondary_indexes else {
+    let Some(gsis) = input.global_secondary_indexes.as_deref() else {
         return Ok(());
     };
     for gsi in gsis {
-        validate_index_name(&gsi.index_name)?;
-        if gsi.key_schema.is_empty() {
+        validate_index_name(gsi.index_name.as_str())?;
+        let ks_inner = gsi.key_schema.inner();
+        if ks_inner.is_empty() {
             return Err(DynamoDbError::ValidationException(format!(
                 "One or more parameter values were invalid: No defined key schema for index: {}",
-                gsi.index_name
+                gsi.index_name.as_str()
             )));
         }
-        if gsi.key_schema[0].key_type != KeyType::Hash {
+        if ks_inner[0].key_type != KeyType::Hash {
             return Err(DynamoDbError::ValidationException(
                 "One or more parameter values were invalid: Index KeySchema: The first KeySchemaElement is not a HASH type".to_owned(),
             ));
         }
-        validate_multipart_key_schema(&gsi.key_schema, &format!("Index {}", gsi.index_name))?;
+        validate_multipart_key_schema(ks_inner.as_slice(), &format!("Index {}", gsi.index_name.as_str()))?;
     }
     Ok(())
 }
@@ -247,20 +270,25 @@ fn validate_gsi_key_schemas(input: &CreateTableInput) -> Result<(), DynamoDbErro
 /// the table's HASH key, second element must be RANGE.
 /// LSIs do not support multi-part keys (same as real DynamoDB).
 fn validate_lsi_key_schemas(input: &CreateTableInput) -> Result<(), DynamoDbError> {
-    let Some(lsis) = &input.local_secondary_indexes else {
+    let Some(lsis) = input.local_secondary_indexes.as_deref() else {
         return Ok(());
     };
-    let table_hash_key = &input.key_schema[0].attribute_name;
+    let table_ks = input
+        .key_schema
+        .as_ref()
+        .expect("key_schema validated by smithy framework");
+    let table_hash_key = table_ks.inner()[0].attribute_name.as_str();
     for lsi in lsis {
-        validate_index_name(&lsi.index_name)?;
-        match lsi.key_schema.as_slice() {
+        validate_index_name(lsi.index_name.as_str())?;
+        let ks_inner = lsi.key_schema.inner();
+        match ks_inner.as_slice() {
             [hash, range] => {
                 if hash.key_type != KeyType::Hash {
                     return Err(DynamoDbError::ValidationException(
                         "One or more parameter values were invalid: Index KeySchema: The first KeySchemaElement is not a HASH type".to_owned(),
                     ));
                 }
-                if hash.attribute_name != *table_hash_key {
+                if hash.attribute_name.as_str() != table_hash_key {
                     return Err(DynamoDbError::ValidationException(
                         "One or more parameter values were invalid: Table KeySchema: The HASH key of a local secondary index must be the same as the HASH key of the table".to_owned(),
                     ));
@@ -274,13 +302,13 @@ fn validate_lsi_key_schemas(input: &CreateTableInput) -> Result<(), DynamoDbErro
             [] | [_] => {
                 return Err(DynamoDbError::ValidationException(format!(
                     "One or more parameter values were invalid: No defined key schema for index: {}",
-                    lsi.index_name
+                    lsi.index_name.as_str()
                 )));
             }
             _ => {
                 return Err(DynamoDbError::ValidationException(format!(
                     "One or more parameter values were invalid: Too many KeySchema attributes for index: {}",
-                    lsi.index_name
+                    lsi.index_name.as_str()
                 )));
             }
         }
@@ -289,35 +317,40 @@ fn validate_lsi_key_schemas(input: &CreateTableInput) -> Result<(), DynamoDbErro
 }
 
 fn validate_attribute_definitions(input: &CreateTableInput) -> Result<(), DynamoDbError> {
-    // Collect all key attribute names from table + GSIs + LSIs
-    let mut key_attrs: Vec<&str> = input
+    let attr_defs = input.attribute_definitions.as_deref().unwrap_or(&[]);
+    let key_schema = input
         .key_schema
+        .as_ref()
+        .expect("key_schema validated by smithy framework");
+    let ks_inner = key_schema.inner();
+
+    // Collect all key attribute names from table + GSIs + LSIs
+    let mut key_attrs: Vec<&str> = ks_inner
         .iter()
         .map(|ks| ks.attribute_name.as_str())
         .collect();
 
-    if let Some(gsis) = &input.global_secondary_indexes {
+    if let Some(gsis) = input.global_secondary_indexes.as_deref() {
         for gsi in gsis {
-            for ks in &gsi.key_schema {
+            for ks in gsi.key_schema.inner() {
                 if !key_attrs.contains(&ks.attribute_name.as_str()) {
-                    key_attrs.push(&ks.attribute_name);
+                    key_attrs.push(ks.attribute_name.as_str());
                 }
             }
         }
     }
-    if let Some(lsis) = &input.local_secondary_indexes {
+    if let Some(lsis) = input.local_secondary_indexes.as_deref() {
         for lsi in lsis {
-            for ks in &lsi.key_schema {
+            for ks in lsi.key_schema.inner() {
                 if !key_attrs.contains(&ks.attribute_name.as_str()) {
-                    key_attrs.push(&ks.attribute_name);
+                    key_attrs.push(ks.attribute_name.as_str());
                 }
             }
         }
     }
 
     // Every key attribute must have a definition
-    let def_names: Vec<&str> = input
-        .attribute_definitions
+    let def_names: Vec<&str> = attr_defs
         .iter()
         .map(|ad| ad.attribute_name.as_str())
         .collect();
@@ -326,7 +359,7 @@ fn validate_attribute_definitions(input: &CreateTableInput) -> Result<(), Dynamo
         if !def_names.contains(attr) {
             return Err(DynamoDbError::ValidationException(format!(
                 "One or more parameter values were invalid: Some index key attributes are not defined in AttributeDefinitions. Keys: [{attr}], AttributeDefinitions: [{}]",
-                format_attr_defs(&input.attribute_definitions)
+                format_attr_defs(attr_defs)
             )));
         }
     }
@@ -336,7 +369,7 @@ fn validate_attribute_definitions(input: &CreateTableInput) -> Result<(), Dynamo
         if !key_attrs.contains(def) {
             return Err(DynamoDbError::ValidationException(error_message(
                 ErrorMessageKey::AttrDefNotInKey,
-                &[&input.table_name],
+                &[input.table_name.as_str()],
             )));
         }
     }
@@ -346,13 +379,17 @@ fn validate_attribute_definitions(input: &CreateTableInput) -> Result<(), Dynamo
 
 fn format_attr_defs(defs: &[AttributeDefinition]) -> String {
     defs.iter()
-        .map(|d| d.attribute_name.clone())
+        .map(|d| d.attribute_name.as_str().to_owned())
         .collect::<Vec<_>>()
         .join(", ")
 }
 
 fn validate_provisioned_throughput(input: &CreateTableInput) -> Result<(), DynamoDbError> {
-    let billing = input.billing_mode.unwrap_or(BillingMode::Provisioned);
+    let billing = input
+        .billing_mode
+        .as_ref()
+        .cloned()
+        .unwrap_or(BillingMode::Provisioned);
     match billing {
         BillingMode::Provisioned => {
             let Some(pt) = &input.provisioned_throughput else {
@@ -360,7 +397,7 @@ fn validate_provisioned_throughput(input: &CreateTableInput) -> Result<(), Dynam
                     "No provisioned throughput specified for the table".to_owned(),
                 ));
             };
-            if pt.read_capacity_units < 1 || pt.write_capacity_units < 1 {
+            if *pt.read_capacity_units.inner() < 1 || *pt.write_capacity_units.inner() < 1 {
                 return Err(DynamoDbError::ValidationException(
                     "One or more parameter values were invalid: ReadCapacityUnits and WriteCapacityUnits must both be greater than or equal to 1 for table".to_owned(),
                 ));
@@ -382,18 +419,22 @@ fn validate_provisioned_throughput(input: &CreateTableInput) -> Result<(), Dynam
 /// ProvisionedThroughput should not be specified for index: <name> when
 /// BillingMode is PAY_PER_REQUEST"
 fn validate_gsi_provisioned_throughput(input: &CreateTableInput) -> Result<(), DynamoDbError> {
-    let billing = input.billing_mode.unwrap_or(BillingMode::Provisioned);
+    let billing = input
+        .billing_mode
+        .as_ref()
+        .cloned()
+        .unwrap_or(BillingMode::Provisioned);
     if billing != BillingMode::PayPerRequest {
         return Ok(());
     }
-    if let Some(gsis) = &input.global_secondary_indexes {
+    if let Some(gsis) = input.global_secondary_indexes.as_deref() {
         for gsi in gsis {
             if gsi.provisioned_throughput.is_some() {
                 return Err(DynamoDbError::ValidationException(format!(
                     "One or more parameter values were invalid: \
                      ProvisionedThroughput should not be specified for index: {} \
                      when BillingMode is PAY_PER_REQUEST",
-                    gsi.index_name
+                    gsi.index_name.as_str()
                 )));
             }
         }
@@ -405,7 +446,7 @@ fn validate_gsi_count(
     input: &CreateTableInput,
     limits: &LimitsConfig,
 ) -> Result<(), DynamoDbError> {
-    if let Some(gsis) = &input.global_secondary_indexes {
+    if let Some(gsis) = input.global_secondary_indexes.as_deref() {
         if gsis.len() > limits.max_gsis_per_table {
             return Err(DynamoDbError::ValidationException(format!(
                 "One or more parameter values were invalid: GlobalSecondaryIndexes count exceeds limit of {}",
@@ -420,7 +461,7 @@ fn validate_lsi_count(
     input: &CreateTableInput,
     limits: &LimitsConfig,
 ) -> Result<(), DynamoDbError> {
-    if let Some(lsis) = &input.local_secondary_indexes {
+    if let Some(lsis) = input.local_secondary_indexes.as_deref() {
         if lsis.len() > limits.max_lsis_per_table {
             return Err(DynamoDbError::ValidationException(format!(
                 "One or more parameter values were invalid: LocalSecondaryIndexes count exceeds limit of {}",
@@ -444,23 +485,25 @@ pub fn validate_put_item(
     key_schema: &[KeySchemaElement],
     attr_defs: &[AttributeDefinition],
 ) -> Result<(), DynamoDbError> {
-    validate_table_name(&input.table_name, limits)?;
+    validate_table_name(input.table_name.as_str(), limits)?;
 
     // REQ-DATA-001: PutItem only supports NONE and ALL_OLD
+    let rv = input.return_values.as_ref();
     if !matches!(
-        input.return_values,
-        ReturnValues::None | ReturnValues::AllOld
+        rv,
+        None | Some(ReturnValues::None) | Some(ReturnValues::AllOld)
     ) {
         return Err(DynamoDbError::ValidationException(
             "Return values set to invalid value".to_owned(),
         ));
     }
 
-    validate_item_keys(&input.item, key_schema, attr_defs)?;
-    validate_attribute_name_sizes(&input.item, limits)?;
-    validate_item_numbers(&input.item)?;
+    let item = wire_map_to_item(&input.item);
+    validate_item_keys(&item, key_schema, attr_defs)?;
+    validate_attribute_name_sizes(&item, limits)?;
+    validate_item_numbers(&item)?;
 
-    let size = item_size_bytes(&input.item);
+    let size = item_size_bytes(&item);
     if size > limits.max_item_size_bytes {
         return Err(DynamoDbError::ValidationException(format!(
             "Item size has exceeded the maximum allowed size of {}",
@@ -468,7 +511,7 @@ pub fn validate_put_item(
         )));
     }
 
-    validate_key_sizes(&input.item, key_schema, limits)?;
+    validate_key_sizes(&item, key_schema, limits)?;
 
     Ok(())
 }
@@ -486,8 +529,9 @@ pub fn validate_get_item(
     key_schema: &[KeySchemaElement],
     attr_defs: &[AttributeDefinition],
 ) -> Result<(), DynamoDbError> {
-    validate_table_name(&input.table_name, limits)?;
-    validate_key_only(&input.key, key_schema, attr_defs)?;
+    validate_table_name(input.table_name.as_str(), limits)?;
+    let key = wire_map_to_item(&input.key);
+    validate_key_only(&key, key_schema, attr_defs)?;
     Ok(())
 }
 
@@ -504,19 +548,21 @@ pub fn validate_delete_item(
     key_schema: &[KeySchemaElement],
     attr_defs: &[AttributeDefinition],
 ) -> Result<(), DynamoDbError> {
-    validate_table_name(&input.table_name, limits)?;
+    validate_table_name(input.table_name.as_str(), limits)?;
 
     // DeleteItem only supports NONE and ALL_OLD
+    let rv = input.return_values.as_ref();
     if !matches!(
-        input.return_values,
-        ReturnValues::None | ReturnValues::AllOld
+        rv,
+        None | Some(ReturnValues::None) | Some(ReturnValues::AllOld)
     ) {
         return Err(DynamoDbError::ValidationException(
             "Return values set to invalid value".to_owned(),
         ));
     }
 
-    validate_key_only(&input.key, key_schema, attr_defs)?;
+    let key = wire_map_to_item(&input.key);
+    validate_key_only(&key, key_schema, attr_defs)?;
     Ok(())
 }
 
@@ -534,8 +580,9 @@ pub fn validate_update_item(
     key_schema: &[KeySchemaElement],
     attr_defs: &[AttributeDefinition],
 ) -> Result<(), DynamoDbError> {
-    validate_table_name(&input.table_name, limits)?;
-    validate_key_only(&input.key, key_schema, attr_defs)?;
+    validate_table_name(input.table_name.as_str(), limits)?;
+    let key = wire_map_to_item(&input.key);
+    validate_key_only(&key, key_schema, attr_defs)?;
 
     // Either UpdateExpression or AttributeUpdates must be provided.
     // Note: an empty string UpdateExpression is "provided" but will fail later
@@ -595,13 +642,14 @@ pub fn validate_item_keys(
     attr_defs: &[AttributeDefinition],
 ) -> Result<(), DynamoDbError> {
     for ks in key_schema {
-        let value = item.get(&ks.attribute_name).ok_or_else(|| {
+        let attr_name = ks.attribute_name.as_str();
+        let value = item.get(attr_name).ok_or_else(|| {
             DynamoDbError::ValidationException(format!(
                 "One or more parameter values were invalid: Missing the key {} in the item",
-                ks.attribute_name
+                attr_name
             ))
         })?;
-        validate_key_attribute_type(&ks.attribute_name, value, attr_defs)?;
+        validate_key_attribute_type(attr_name, value, attr_defs)?;
     }
     Ok(())
 }
@@ -625,13 +673,14 @@ pub fn validate_key_only(
     }
 
     for ks in key_schema {
-        let value = key.get(&ks.attribute_name).ok_or_else(|| {
+        let attr_name = ks.attribute_name.as_str();
+        let value = key.get(attr_name).ok_or_else(|| {
             DynamoDbError::ValidationException(format!(
                 "One or more parameter values were invalid: Missing the key {} in the item",
-                ks.attribute_name
+                attr_name
             ))
         })?;
-        validate_key_attribute_type(&ks.attribute_name, value, attr_defs)?;
+        validate_key_attribute_type(attr_name, value, attr_defs)?;
     }
     Ok(())
 }
@@ -691,15 +740,15 @@ fn validate_key_attribute_type(
 ) -> Result<(), DynamoDbError> {
     let expected_type = attr_defs
         .iter()
-        .find(|ad| ad.attribute_name == attr_name)
-        .map(|ad| ad.attribute_type);
+        .find(|ad| ad.attribute_name.as_str() == attr_name)
+        .map(|ad| ad.attribute_type.clone());
 
     let Some(expected) = expected_type else {
         return Ok(());
     };
 
     let matches = matches!(
-        (expected, value),
+        (&expected, value),
         (ScalarAttributeType::S, AttributeValue::S(_))
             | (ScalarAttributeType::N, AttributeValue::N(_))
             | (ScalarAttributeType::B, AttributeValue::B(_))
@@ -730,11 +779,12 @@ pub fn validate_key_sizes(
     limits: &LimitsConfig,
 ) -> Result<(), DynamoDbError> {
     for ks in key_schema {
-        if let Some(value) = item.get(&ks.attribute_name) {
+        let attr_name = ks.attribute_name.as_str();
+        if let Some(value) = item.get(attr_name) {
             if matches!(value, AttributeValue::S(s) if s.is_empty()) {
                 return Err(DynamoDbError::ValidationException(format!(
                     "One or more parameter values are not valid. The AttributeValue for a key attribute cannot contain an empty string value. Key: {}",
-                    ks.attribute_name
+                    attr_name
                 )));
             }
             let size = key_value_byte_size(value);
@@ -758,7 +808,7 @@ fn key_value_byte_size(value: &AttributeValue) -> usize {
     match value {
         AttributeValue::S(s) => s.len(),
         AttributeValue::N(n) => n.len(),
-        AttributeValue::B(b) => b.len(),
+        AttributeValue::B(b) => b.as_ref().len(),
         _ => 0,
     }
 }
@@ -792,12 +842,17 @@ pub fn validate_item_numbers(item: &Item) -> Result<(), DynamoDbError> {
 fn validate_lsi_requires_range_key(input: &CreateTableInput) -> Result<(), DynamoDbError> {
     let has_lsi = input
         .local_secondary_indexes
-        .as_ref()
+        .as_deref()
         .is_some_and(|v| !v.is_empty());
     if !has_lsi {
         return Ok(());
     }
-    let has_range = input.key_schema.len() >= 2 && input.key_schema[1].key_type == KeyType::Range;
+    let key_schema = input
+        .key_schema
+        .as_ref()
+        .expect("key_schema validated by smithy framework");
+    let ks_inner = key_schema.inner();
+    let has_range = ks_inner.len() >= 2 && ks_inner[1].key_type == KeyType::Range;
     if !has_range {
         return Err(DynamoDbError::ValidationException(
             "One or more parameter values were invalid: Table KeySchema does not have a range key, which is required when specifying a LocalSecondaryIndex".to_owned(),
@@ -811,7 +866,7 @@ fn validate_attribute_number(value: &AttributeValue) -> Result<(), DynamoDbError
         AttributeValue::N(n) => {
             number::validate_and_normalize_number(n)?;
         }
-        AttributeValue::NS(set) => {
+        AttributeValue::Ns(set) => {
             for n in set {
                 number::validate_and_normalize_number(n)?;
             }
@@ -833,22 +888,22 @@ fn validate_attribute_number(value: &AttributeValue) -> Result<(), DynamoDbError
 
 fn validate_unique_index_names(input: &CreateTableInput) -> Result<(), DynamoDbError> {
     let mut names = std::collections::HashSet::new();
-    if let Some(gsis) = &input.global_secondary_indexes {
+    if let Some(gsis) = input.global_secondary_indexes.as_deref() {
         for gsi in gsis {
-            if !names.insert(&gsi.index_name) {
+            if !names.insert(gsi.index_name.as_str()) {
                 return Err(DynamoDbError::ValidationException(format!(
                     "One or more parameter values were invalid: Duplicate index name: {}",
-                    gsi.index_name
+                    gsi.index_name.as_str()
                 )));
             }
         }
     }
-    if let Some(lsis) = &input.local_secondary_indexes {
+    if let Some(lsis) = input.local_secondary_indexes.as_deref() {
         for lsi in lsis {
-            if !names.insert(&lsi.index_name) {
+            if !names.insert(lsi.index_name.as_str()) {
                 return Err(DynamoDbError::ValidationException(format!(
                     "One or more parameter values were invalid: Duplicate index name: {}",
-                    lsi.index_name
+                    lsi.index_name.as_str()
                 )));
             }
         }
@@ -859,20 +914,39 @@ fn validate_unique_index_names(input: &CreateTableInput) -> Result<(), DynamoDbE
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::{GsiInput, Projection, ProjectionType};
+    use aws_sdk_dynamodb_server::model::{
+        IndexName, KeySchemaAttributeName, KeySchema as WireKeySchema, Projection, ProjectionType,
+    };
+    use crate::types::{GsiInput, ProvisionedThroughput};
+
+    fn ksn(name: &str) -> KeySchemaAttributeName {
+        KeySchemaAttributeName::try_from(name.to_owned()).unwrap()
+    }
 
     fn make_ks(name: &str, key_type: KeyType) -> KeySchemaElement {
         KeySchemaElement {
-            attribute_name: name.to_owned(),
+            attribute_name: ksn(name),
             key_type,
         }
     }
 
     fn make_ad(name: &str, attr_type: ScalarAttributeType) -> AttributeDefinition {
         AttributeDefinition {
-            attribute_name: name.to_owned(),
+            attribute_name: ksn(name),
             attribute_type: attr_type,
         }
+    }
+
+    fn make_key_schema(elements: Vec<KeySchemaElement>) -> WireKeySchema {
+        WireKeySchema::try_from(elements).unwrap()
+    }
+
+    fn make_table_arn(name: &str) -> aws_sdk_dynamodb_server::model::TableArn {
+        aws_sdk_dynamodb_server::model::TableArn::try_from(name.to_owned()).unwrap()
+    }
+
+    fn make_index_name(name: &str) -> IndexName {
+        IndexName::try_from(name.to_owned()).unwrap()
     }
 
     fn base_input(
@@ -880,9 +954,9 @@ mod tests {
         attr_defs: Vec<AttributeDefinition>,
     ) -> CreateTableInput {
         CreateTableInput {
-            table_name: "TestTable".to_owned(),
-            key_schema,
-            attribute_definitions: attr_defs,
+            table_name: make_table_arn("TestTable"),
+            key_schema: Some(make_key_schema(key_schema)),
+            attribute_definitions: Some(attr_defs),
             billing_mode: Some(BillingMode::PayPerRequest),
             provisioned_throughput: None,
             global_secondary_indexes: None,
@@ -892,6 +966,11 @@ mod tests {
             tags: None,
             deletion_protection_enabled: None,
             table_class: None,
+            warm_throughput: None,
+            resource_policy: None,
+            on_demand_throughput: None,
+            global_table_source_arn: None,
+            global_table_settings_replication_mode: None,
         }
     }
 
@@ -942,17 +1021,19 @@ mod tests {
             ],
         );
         input.global_secondary_indexes = Some(vec![GsiInput {
-            index_name: "my-gsi".to_owned(),
-            key_schema: vec![
+            index_name: make_index_name("my-gsi"),
+            key_schema: make_key_schema(vec![
                 make_ks("gsi_pk1", KeyType::Hash),
                 make_ks("gsi_pk2", KeyType::Hash),
                 make_ks("gsi_sk", KeyType::Range),
-            ],
+            ]),
             projection: Projection {
-                projection_type: ProjectionType::All,
+                projection_type: Some(ProjectionType::All),
                 non_key_attributes: None,
             },
             provisioned_throughput: None,
+            on_demand_throughput: None,
+            warm_throughput: None,
         }]);
         assert!(validate_create_table(&input, &limits).is_ok());
     }
@@ -972,19 +1053,21 @@ mod tests {
             ],
         );
         input.global_secondary_indexes = Some(vec![GsiInput {
-            index_name: "my-gsi".to_owned(),
-            key_schema: vec![
+            index_name: make_index_name("my-gsi"),
+            key_schema: make_key_schema(vec![
                 make_ks("a", KeyType::Hash),
                 make_ks("b", KeyType::Hash),
                 make_ks("c", KeyType::Hash),
                 make_ks("d", KeyType::Hash),
                 make_ks("e", KeyType::Hash),
-            ],
+            ]),
             projection: Projection {
-                projection_type: ProjectionType::All,
+                projection_type: Some(ProjectionType::All),
                 non_key_attributes: None,
             },
             provisioned_throughput: None,
+            on_demand_throughput: None,
+            warm_throughput: None,
         }]);
         assert!(validate_create_table(&input, &limits).is_err());
     }
@@ -1002,17 +1085,19 @@ mod tests {
             ],
         );
         input.global_secondary_indexes = Some(vec![GsiInput {
-            index_name: "my-gsi".to_owned(),
-            key_schema: vec![
+            index_name: make_index_name("my-gsi"),
+            key_schema: make_key_schema(vec![
                 make_ks("a", KeyType::Hash),
                 make_ks("b", KeyType::Range),
                 make_ks("c", KeyType::Hash), // HASH after RANGE — invalid
-            ],
+            ]),
             projection: Projection {
-                projection_type: ProjectionType::All,
+                projection_type: Some(ProjectionType::All),
                 non_key_attributes: None,
             },
             provisioned_throughput: None,
+            on_demand_throughput: None,
+            warm_throughput: None,
         }]);
         assert!(validate_create_table(&input, &limits).is_err());
     }
@@ -1037,16 +1122,18 @@ mod tests {
         );
         input.billing_mode = Some(BillingMode::PayPerRequest);
         input.global_secondary_indexes = Some(vec![GsiInput {
-            index_name: "my-gsi".to_owned(),
-            key_schema: vec![make_ks("gsi_pk", KeyType::Hash)],
+            index_name: make_index_name("my-gsi"),
+            key_schema: make_key_schema(vec![make_ks("gsi_pk", KeyType::Hash)]),
             projection: Projection {
-                projection_type: ProjectionType::All,
+                projection_type: Some(ProjectionType::All),
                 non_key_attributes: None,
             },
-            provisioned_throughput: Some(crate::types::ProvisionedThroughput {
-                read_capacity_units: 5,
-                write_capacity_units: 5,
+            provisioned_throughput: Some(ProvisionedThroughput {
+                read_capacity_units: aws_sdk_dynamodb_server::model::PositiveLongObject::try_from(5i64).unwrap(),
+                write_capacity_units: aws_sdk_dynamodb_server::model::PositiveLongObject::try_from(5i64).unwrap(),
             }),
+            on_demand_throughput: None,
+            warm_throughput: None,
         }]);
         let err = validate_create_table(&input, &limits).unwrap_err();
         assert!(
@@ -1068,13 +1155,15 @@ mod tests {
         );
         input.billing_mode = Some(BillingMode::PayPerRequest);
         input.global_secondary_indexes = Some(vec![GsiInput {
-            index_name: "my-gsi".to_owned(),
-            key_schema: vec![make_ks("gsi_pk", KeyType::Hash)],
+            index_name: make_index_name("my-gsi"),
+            key_schema: make_key_schema(vec![make_ks("gsi_pk", KeyType::Hash)]),
             projection: Projection {
-                projection_type: ProjectionType::All,
+                projection_type: Some(ProjectionType::All),
                 non_key_attributes: None,
             },
             provisioned_throughput: None,
+            on_demand_throughput: None,
+            warm_throughput: None,
         }]);
         assert!(validate_create_table(&input, &limits).is_ok());
     }
