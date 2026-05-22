@@ -14,18 +14,21 @@
 //!
 //! The WIRE types `KeySchemaElement`, `KeyType`, `AttributeDefinition`,
 //! `ScalarAttributeType` are re-exported from `mod.rs` directly from
-//! `aws_sdk_dynamodb_server`. Local serde-friendly duplicates remain in this
-//! file under the `Local*` prefix because `crates/core/src/types/table.rs`
-//! (kept by Task 2.3, awaiting a later cleanup task) still uses them to keep
-//! its `#[derive(Deserialize)]` structs compiling. Those local duplicates are
-//! not re-exported by `mod.rs` and should be removed when `table.rs` is
-//! trimmed.
+//! `aws_sdk_dynamodb_server`. Local serde-friendly duplicates with the same
+//! names (`KeySchemaElement`, `KeyType`, `AttributeDefinition`,
+//! `ScalarAttributeType`) remain at the bottom of this file because
+//! `crates/core/src/types/table.rs` (kept by Task 2.3, awaiting a later
+//! cleanup task) still uses them to keep its `#[derive(Deserialize)]`
+//! structs compiling. Those local duplicates are not re-exported by
+//! `mod.rs` and should be removed when `table.rs` is trimmed. To avoid
+//! name collisions with the generated WIRE types, the helpers in this
+//! file import the generated types under the `Wire*` aliases below.
 
 use serde::{Deserialize, Serialize};
 
 // Bring the generated WIRE types in with disambiguated names so the helpers
-// below can be typed against them without colliding with the local
-// `Local*` duplicates further down this file.
+// below can be typed against them without colliding with the same-named
+// local serde-friendly duplicates defined further down this file.
 use aws_sdk_dynamodb_server::model::{
     KeySchemaElement as WireKeySchemaElement, KeyType as WireKeyType,
 };

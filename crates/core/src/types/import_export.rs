@@ -55,6 +55,12 @@ mod raw {
         pub non_key_attributes: Option<Vec<String>>,
     }
 
+    // Note: `on_demand_throughput` and `warm_throughput` are intentionally NOT
+    // round-tripped through this local-fs import path. They're meaningful only
+    // for S3-shaped imports (which we don't support per Task 2.1 Q4). Any such
+    // fields appearing in input JSON are silently dropped on deserialize; the
+    // matching `convert_gsi` constructor pins them to `None`, and the
+    // `Serialize` impl for `TableCreationParameters` omits them on output.
     #[derive(Deserialize)]
     pub struct GlobalSecondaryIndex {
         #[serde(rename = "IndexName")]
@@ -111,6 +117,14 @@ fn convert_provisioned_throughput(raw: raw::ProvisionedThroughput) -> Result<Pro
     Ok(ProvisionedThroughput { read_capacity_units, write_capacity_units })
 }
 
+// Note: `on_demand_throughput` and `warm_throughput` are intentionally NOT
+// round-tripped through this local-fs import path. They're meaningful only
+// for S3-shaped imports (which we don't support per Task 2.1 Q4). The
+// constructed `GsiInput` pins both fields to `None`; the `Serialize` impl on
+// `TableCreationParameters` likewise omits them. A GSI constructed with these
+// fields by some other path will lose them when serialized through this file;
+// a JSON input carrying these fields will have them silently dropped on
+// deserialize (see `raw::GlobalSecondaryIndex` above).
 fn convert_gsi(raw: raw::GlobalSecondaryIndex) -> Result<GsiInput, String> {
     use aws_sdk_dynamodb_server::model::{
         IndexName, KeySchema, NonKeyAttributeName, NonKeyAttributeNameList, Projection,
@@ -301,9 +315,16 @@ impl Serialize for TableCreationParameters {
         }
 
         if let Some(ref gsis) = self.global_secondary_indexes {
+            // Note: `on_demand_throughput` and `warm_throughput` are intentionally
+            // NOT round-tripped through this local-fs import path. They're
+            // meaningful only for S3-shaped imports (which we don't support
+            // per Task 2.1 Q4). A GSI constructed with these fields will lose
+            // them on serialize; a JSON input carrying these fields will have
+            // them silently dropped on deserialize (see `raw::GlobalSecondaryIndex`
+            // and `convert_gsi`).
             let gsis_val: Vec<serde_json::Value> = gsis
                 .iter()
-                .map(|gsi| {
+                .map(|gsi| -> Result<serde_json::Value, S::Error> {
                     let ks: Vec<serde_json::Value> = gsi
                         .key_schema
                         .inner()
@@ -321,7 +342,8 @@ impl Serialize for TableCreationParameters {
                     }
                     if let Some(ref nka) = gsi.projection.non_key_attributes {
                         let names: Vec<&str> = nka.inner().iter().map(|n| n.as_str()).collect();
-                        proj["NonKeyAttributes"] = serde_json::to_value(names).unwrap_or_default();
+                        proj["NonKeyAttributes"] =
+                            serde_json::to_value(names).map_err(serde::ser::Error::custom)?;
                     }
                     let mut gsi_val = serde_json::json!({
                         "IndexName": gsi.index_name.as_str(),
@@ -334,9 +356,9 @@ impl Serialize for TableCreationParameters {
                             "WriteCapacityUnits": pt.write_capacity_units.inner(),
                         });
                     }
-                    gsi_val
+                    Ok(gsi_val)
                 })
-                .collect();
+                .collect::<Result<_, _>>()?;
             map.serialize_entry("GlobalSecondaryIndexes", &gsis_val)?;
         }
 
