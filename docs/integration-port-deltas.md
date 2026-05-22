@@ -90,20 +90,20 @@ HELPER (keep, retype).
 | capacity.rs | `ReturnConsumedCapacity` | WIRE | `aws_sdk_dynamodb_server::model::ReturnConsumedCapacity` | Generated is `#[non_exhaustive]` enum with `Indexes`, `None`, `Total` (named differently? — check). Plus `Unknown(UnknownVariantValue)`. |
 | capacity.rs | `ReturnItemCollectionMetrics` | WIRE | `aws_sdk_dynamodb_server::model::ReturnItemCollectionMetrics` | |
 | capacity.rs | `ReturnValuesOnConditionCheckFailure` | WIRE | `aws_sdk_dynamodb_server::model::ReturnValuesOnConditionCheckFailure` | |
-| import_export.rs | `CsvOptions` | WIRE | `aws_sdk_dynamodb_server::model::CsvOptions` | |
-| import_export.rs | `ExportDescription` | WIRE | `aws_sdk_dynamodb_server::model::ExportDescription` | Many extra optional fields on generated side. |
-| import_export.rs | `ExportFormat` | WIRE | `aws_sdk_dynamodb_server::model::ExportFormat` | |
-| import_export.rs | `ExportStatus` | WIRE | `aws_sdk_dynamodb_server::model::ExportStatus` | Generated includes `InProgress` variant; ExtendDB only models `Completed`/`Failed`. |
-| import_export.rs | `ExportTableToPointInTimeInput` | **INTERNAL** | n/a | ExtendDB-specific divergence: uses `FilePath` (local fs) instead of required `S3Bucket` + optional `S3Prefix`. Stays defined locally. Engine layer must accept BOTH the ExtendDB shape AND adapt the generated shape's `S3Prefix` as the file path — see Task 2.27. |
-| import_export.rs | `ExportTableToPointInTimeOutput` | WIRE | `aws_sdk_dynamodb_server::output::ExportTableToPointInTimeOutput` | |
+| import_export.rs | `CsvOptions` | **INTERNAL** | n/a | Per Q4 resolution: all `import_export.rs` items reclassified INTERNAL. File stays in place; types remain used by ExtendDB's local-fs import/export path (CLI, management HTTP API). The corresponding generated DynamoDB ops (ImportTable, ExportTableToPointInTime, DescribeImport/Export, ListImports/Exports) are **dropped from supported ops** — the generated trait's default `panic!` is what callers hit. |
+| import_export.rs | `ExportDescription` | **INTERNAL** | n/a | Per Q4 — see CsvOptions row. |
+| import_export.rs | `ExportFormat` | **INTERNAL** | n/a | Per Q4. |
+| import_export.rs | `ExportStatus` | **INTERNAL** | n/a | Per Q4. |
+| import_export.rs | `ExportTableToPointInTimeInput` | **INTERNAL** | n/a | ExtendDB-specific divergence: uses `FilePath` (local fs) instead of required `S3Bucket`. Per Q4: op dropped from supported set; type stays for ExtendDB's CLI/management API. |
+| import_export.rs | `ExportTableToPointInTimeOutput` | **INTERNAL** | n/a | Per Q4. |
 | import_export.rs | `FileSource` | **INTERNAL** | n/a | ExtendDB-specific replacement for `S3BucketSource`. Stays defined locally. |
-| import_export.rs | `ImportStatus` | WIRE | `aws_sdk_dynamodb_server::model::ImportStatus` | Generated includes `Cancelling`, `Cancelled` variants in addition to `InProgress`/`Completed`/`Failed`. |
-| import_export.rs | `ImportTableDescription` | WIRE | `aws_sdk_dynamodb_server::model::ImportTableDescription` | Generated has `s3_bucket_source: Option<S3BucketSource>` instead of `file_source`. ExtendDB will need to store its `FileSource` separately (perhaps in a wrapper struct) and produce a generated `ImportTableDescription` with `s3_bucket_source: None` for the response. Decide in Task 2.27. |
-| import_export.rs | `ImportTableInput` | **INTERNAL** | n/a | ExtendDB-specific divergence: uses `FileSource` instead of required `S3BucketSource`. Stays defined locally. |
-| import_export.rs | `ImportTableOutput` | WIRE | `aws_sdk_dynamodb_server::output::ImportTableOutput` | |
-| import_export.rs | `InputFormat` | WIRE | `aws_sdk_dynamodb_server::model::InputFormat` | |
-| import_export.rs | `InputFormatOptions` | WIRE | `aws_sdk_dynamodb_server::model::InputFormatOptions` | |
-| import_export.rs | `TableCreationParameters` | WIRE | `aws_sdk_dynamodb_server::model::TableCreationParameters` | Generated uses `Vec<GlobalSecondaryIndex>` (not `Vec<GsiInput>`); has additional `on_demand_throughput`, `sse_specification` fields. |
+| import_export.rs | `ImportStatus` | **INTERNAL** | n/a | Per Q4. |
+| import_export.rs | `ImportTableDescription` | **INTERNAL** | n/a | Per Q4 — file_source-shaped, no S3 fields. |
+| import_export.rs | `ImportTableInput` | **INTERNAL** | n/a | ExtendDB-specific divergence: uses `FileSource` instead of required `S3BucketSource`. Per Q4: op dropped; type stays. |
+| import_export.rs | `ImportTableOutput` | **INTERNAL** | n/a | Per Q4. |
+| import_export.rs | `InputFormat` | **INTERNAL** | n/a | Per Q4. |
+| import_export.rs | `InputFormatOptions` | **INTERNAL** | n/a | Per Q4. |
+| import_export.rs | `TableCreationParameters` | **INTERNAL** | n/a | Per Q4. (Generated equivalent exists but is unreachable since the parent input ops are unsupported.) |
 | item.rs | `AttributeValueUpdate` | WIRE | `aws_sdk_dynamodb_server::model::AttributeValueUpdate` | Generated has `action: Option<AttributeAction>` (enum) instead of ExtendDB's `action: String`. |
 | item.rs | `ConditionalOperator` | WIRE | `aws_sdk_dynamodb_server::model::ConditionalOperator` | |
 | item.rs | `DeleteItemInput` | WIRE | `aws_sdk_dynamodb_server::input::DeleteItemInput` | |
@@ -220,7 +220,7 @@ HELPER (keep, retype).
 | backup.rs | **DELETE** — all items WIRE. |
 | batch.rs | **DELETE** — all items WIRE. |
 | capacity.rs | **DELETE** — all items WIRE. The `ConsumedCapacity::read()/write()` and `ItemCollectionMetrics::stub()` constructors move to an extension trait module (`av_ext` or a sibling `cap_ext`) in Task 2.5. |
-| import_export.rs | **SPLIT — KEEP** — `FileSource`, `ImportTableInput`, `ExportTableToPointInTimeInput` are INTERNAL (ExtendDB-specific divergence). The rest are WIRE and re-exported. File stays but is reduced to the three INTERNAL items only. |
+| import_export.rs | **KEEP** — local-fs internal types; schema mismatch with generated S3-shaped imports/exports; ops dropped from supported set per Q4. All items INTERNAL; file stays as-is (no reduction). |
 | item.rs | **KEEP — mixed** — `Item` is INTERNAL (type alias), `extract_key`/`item_size_bytes`/`attribute_value_size` are HELPERs. All struct types delete and re-export. Retype the three helpers in Task 2.4. |
 | key_schema.rs | **KEEP — mixed** — `TableKeyInfo`, `IndexInfo`, `IndexType` are INTERNAL; `hash_key_elements`/`range_key_elements`/`is_multipart_key_schema` are HELPERs. WIRE items (`KeySchemaElement`, `AttributeDefinition`, `KeyType`, `ScalarAttributeType`) delete and re-export. |
 | query.rs | **DELETE** — all items WIRE. |
@@ -361,67 +361,122 @@ file order**: read `lib.rs` (traits) → `transact.rs` (transact op
 representations) → `management_store/*.rs` → `crates/storage-postgres/src/*`
 in Task 2.18.
 
-## Open questions for the controller
+## Resolved questions (recorded for context)
 
-1. **`Item` collection: `BTreeMap` vs `HashMap`?** ExtendDB uses
-   `BTreeMap<String, AttributeValue>` (deterministic iteration). The
-   generated `AttributeValue::M` payload is `HashMap<AttributeName,
-   AttributeValue>`. Recommended default: **keep `Item =
-   BTreeMap<String, AttributeValue>` in ExtendDB internals**, convert at
-   the WIRE boundary. Confirm in Task 2.4.
+All four originally-open questions resolved 2026-05-21 (same day as Task 2.1
+authoring). Decisions recorded here verbatim; subsequent Phase 2 tasks
+execute against them.
+
+1. **`Item` collection: `BTreeMap` vs `HashMap`?** **RESOLVED:** keep
+   ExtendDB's `Item = BTreeMap<String, AttributeValue>`. Convert at WIRE
+   boundaries when crossing into / out of `AttributeValue::M` (which is
+   `HashMap<String, AttributeValue>` once the `AttributeName` newtype is
+   factored out — note: per cross-check with the generated `model.rs`,
+   `M` is `HashMap<AttributeName, AttributeValue>`, but `AttributeName`
+   derefs / converts to/from `String` so `.into_iter().map(|(k,v)|
+   (k.into(), v)).collect()` is the canonical bridge). Conversions are
+   trivial collect calls; no perf concern at the volumes involved.
 2. **Streams naming collision: `StreamRecord` vs `Record`/`StreamRecord`.**
-   Generated streams crate has both `Record` (the outer wrapper) and
-   `StreamRecord` (the inner data). ExtendDB has `StreamRecord` (=
-   generated `Record`) and `StreamRecordData` (= generated `StreamRecord`).
-   We cannot `pub use` both in the same scope. Recommended default:
-   `pub use aws_sdk_dynamodbstreams_server::model::Record as StreamRecord;`
-   at the top of the shim, and *rewrite* every ExtendDB consumer of
-   `StreamRecordData` to use
-   `aws_sdk_dynamodbstreams_server::model::StreamRecord` directly (renamed
-   in scope as needed). Confirm before Task 2.22.
-3. **`UserIdentity` divergence: required vs optional fields.** ExtendDB's
-   `UserIdentity` requires `identity_type: String` and `principal_id:
-   String`; generated `Identity` has both as `Option<String>`. Recommended
-   default: re-export `Identity as UserIdentity`, and the engine layer
-   that constructs stream records for TTL deletions builds with
-   `Some(...)` for both fields (no semantic loss; the wire shape is
-   identical). Confirm in Task 2.22.
+   **RESOLVED:** re-export `aws_sdk_dynamodbstreams_server::model::Record
+   as StreamRecord` for the full-record type. For ExtendDB's
+   `StreamRecordData`: rewrite call sites in `crates/engine/src/streams.rs`
+   (and any other consumer) to use
+   `aws_sdk_dynamodbstreams_server::model::StreamRecord` directly (the
+   inner data envelope). Do **not** try to re-export it under a colliding
+   name in the same scope.
+3. **`UserIdentity` divergence: required vs optional fields.** **RESOLVED:**
+   re-export `aws_sdk_dynamodbstreams_server::model::Identity as
+   UserIdentity`. Engine code that constructs values (TTL-originated
+   deletions, etc.) wraps the strings in `Some(...)`. Wire shape is
+   identical; no semantic loss.
 4. **`ImportTableInput`/`ExportTableToPointInTimeInput` divergence.**
-   ExtendDB uses local filesystem (`FileSource { path }` and `FilePath`
-   strings) instead of S3 references. The generated inputs have
-   `S3BucketSource` (required) and `S3Bucket` (required). We cannot
-   re-export the generated shape and preserve ExtendDB semantics.
-   Recommended default: keep ExtendDB's shapes as INTERNAL in
-   `crates/core/src/types/import_export.rs` (the *only* file that survives
-   under that name); when the generated routers dispatch these ops, the
-   service-impl layer **decodes from the generated input shape** (treating
-   `S3Prefix` as the local file path, ignoring `S3Bucket`/owner) and
-   constructs an ExtendDB `ImportTableInput`/`FileSource` internally
-   before invoking the engine. Confirm in Task 2.27.
-5. **`StreamSpecification` lives in dynamodb (not streams) crate.** It is
-   used both by control-plane CreateTable/UpdateTable inputs and by
-   ExtendDB's `TableKeyInfo` cache. Re-export from dynamodb. Streams crate
-   does not redefine it.
-6. **Open enum variants and `#[non_exhaustive]`.** Every generated enum is
-   `#[non_exhaustive]` and includes an `Unknown(UnknownVariantValue)`
-   catch-all. Every `match` in ExtendDB consumers must add a wildcard
-   arm. Anticipate compile errors in Tasks 2.9 onward and add wildcards
-   that return `ValidationException` or treat as the default variant.
+   **RESOLVED:** drop the six import/export ops (`ImportTable`,
+   `ExportTableToPointInTime`, `DescribeImport`, `DescribeExport`,
+   `ListImports`, `ListExports`) from the set of operations our
+   service-impl overrides. They remain as **panicking trait defaults** in
+   the generated dispatch. The S3-shaped Smithy models can't be reconciled
+   with ExtendDB's local-fs path without silently mistranslating
+   `S3Prefix → local path`, which would mislead AWS SDK clients.
+
+   Concrete consequences (encoded in the doc below):
+
+   - `crates/engine/src/import_export.rs` and
+     `crates/engine/src/import_export_io.rs` **stay** in the codebase.
+     ExtendDB's CLI and management HTTP API still call them for local-fs
+     import/export. They are simply **not reachable via the generated
+     DynamoDB wire endpoint**.
+   - **Task 2.27** (port `crates/engine/src/import_export.rs`) becomes a
+     **deletion from the supported-ops list** — skip entirely. The file's
+     handlers don't need retyping because they aren't part of the
+     generated trait surface; they take ExtendDB-internal types and
+     continue to do so.
+   - **Task 2.31** (write `service.rs`): do **not** add trait method
+     overrides for `import_table`, `export_table_to_point_in_time`,
+     `describe_import`, `describe_export`, `list_imports`, `list_exports`.
+     They stay as `panic!("operation not implemented")` from the generated
+     trait default.
+   - **Classification table** (above): every item in
+     `crates/core/src/types/import_export.rs` reclassified from WIRE to
+     INTERNAL. File stays as-is (no item removal).
+   - **File-disposition table** (above): `import_export.rs` flips from
+     SPLIT/KEEP-reduced to plain **KEEP** with reason "local-fs internal
+     types — schema mismatch with generated S3-shaped imports/exports;
+     ops dropped from supported set per Q4".
+
+### Standing notes (not blockers, recorded for later tasks)
+
+- **`StreamSpecification` lives in dynamodb (not streams) crate.** It is
+  used both by control-plane CreateTable/UpdateTable inputs and by
+  ExtendDB's `TableKeyInfo` cache. Re-export from dynamodb. Streams crate
+  does not redefine it.
+- **Open enum variants and `#[non_exhaustive]`.** Every generated enum is
+  `#[non_exhaustive]` and includes an `Unknown(UnknownVariantValue)`
+  catch-all. Every `match` in ExtendDB consumers must add a wildcard arm.
+  Anticipate compile errors in Tasks 2.9 onward and add wildcards that
+  return `ValidationException` or treat as the default variant.
+
+## Operations not supported by the generated dispatch
+
+Per Q4 resolution, the following six DynamoDB operations are **dropped
+from the set of operations our service-impl overrides**. They remain as
+the generated trait's default `panic!("operation not implemented: <Svc>.<Op>")`
+and are unreachable from the AWS-SDK-shaped wire endpoint. ExtendDB's
+local-filesystem import/export functionality stays available via the CLI
+and management HTTP API, which call `crates/engine/src/import_export.rs`
+directly with ExtendDB-internal types.
+
+| Operation | Reason |
+|-----------|--------|
+| `ImportTable` | Schema mismatch — Smithy model requires `S3BucketSource`; upstream is local-fs (`FileSource { path }`). |
+| `ExportTableToPointInTime` | Schema mismatch — Smithy model requires `S3Bucket`; upstream is local-fs (`FilePath`). |
+| `DescribeImport` | Returns `ImportTableDescription` which embeds `S3BucketSource`; upstream description embeds `FileSource`. |
+| `DescribeExport` | Returns `ExportDescription` populated with S3 fields; upstream populates local-fs fields. |
+| `ListImports` | Lists `ImportSummary` values whose S3 fields don't map to upstream's local-fs state. |
+| `ListExports` | Lists `ExportSummary` values; same S3-vs-local-fs mismatch as `ListImports`. |
 
 ## Inventory totals (for the report)
 
 - **Files in `crates/core/src/types/`:** 12 (`mod.rs` + 11 data files).
 - **`pub` items enumerated:** ~117 (across all rows above; `mod.rs`
   itself has no `pub` items beyond the `pub use` re-exports).
-- **WIRE:** 101 items (many with name/shape deltas requiring
-  `pub use ... as ...;` aliases in the shim).
-- **INTERNAL:** 10 items (`Item`, `TableKeyInfo`, `IndexInfo`, `IndexType`,
-  `FileSource`, `ImportTableInput`, `ExportTableToPointInTimeInput`,
-  `TimeToLiveSpecificationOutput` (provisional)).
+- **WIRE:** 90 items (was 101 pre-Q4-resolution; 11 import/export shapes
+  reclassified to INTERNAL when the ops were dropped from the supported
+  set). Many WIRE re-exports require name/shape `pub use ... as ...;`
+  aliases in the shim.
+- **INTERNAL:** 21 items (was 10 pre-Q4): `Item`, `TableKeyInfo`,
+  `IndexInfo`, `IndexType`, `TimeToLiveSpecificationOutput` (provisional),
+  plus all 14 items in `crates/core/src/types/import_export.rs`
+  (`AttributeDefinition`-free; `FileSource`, `ImportTableInput`,
+  `ImportTableOutput`, `ImportTableDescription`, `ImportStatus`,
+  `InputFormat`, `InputFormatOptions`, `CsvOptions`,
+  `TableCreationParameters`, `ExportTableToPointInTimeInput`,
+  `ExportTableToPointInTimeOutput`, `ExportDescription`, `ExportFormat`,
+  `ExportStatus`) — 5 + 14 - already-INTERNAL-3 = 21 total.
 - **HELPER:** 6 functions (`extract_key`, `item_size_bytes`,
   `attribute_value_size`, `hash_key_elements`, `range_key_elements`,
   `is_multipart_key_schema`).
 - **Files marked DELETE in full:** 7 (`attribute_value.rs`, `backup.rs`,
   `batch.rs`, `capacity.rs`, `query.rs`, `stream.rs`, `transaction.rs`).
-- **Files marked KEEP (mixed):** 4 (`item.rs`, `key_schema.rs`,
-  `import_export.rs`, `table.rs`).
+- **Files marked KEEP:** 4 (`item.rs` mixed, `key_schema.rs` mixed,
+  `table.rs` mixed, `import_export.rs` fully INTERNAL per Q4 — no
+  reduction, kept as-is).
