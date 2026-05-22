@@ -19,9 +19,23 @@ use aws_sdk_dynamodb_server::model::{AttributeName, KeySchema};
 /// Used at the validator boundary so that the existing internal helpers
 /// (`item_size_bytes`, `validate_item_keys`, etc.) keep their `&Item` signatures
 /// and engine/storage code is not affected.
-pub(crate) fn wire_map_to_item(map: &HashMap<AttributeName, AttributeValue>) -> Item {
+pub fn wire_map_to_item(map: &HashMap<AttributeName, AttributeValue>) -> Item {
     map.iter()
         .map(|(k, v)| (k.as_str().to_owned(), v.clone()))
+        .collect()
+}
+
+/// Convert an internal `Item` (`BTreeMap<String, AttributeValue>`) to the wire
+/// `HashMap<AttributeName, AttributeValue>` used in generated output types.
+///
+/// Attribute names that fail `AttributeName::try_from` (violate the 1–255
+/// character constraint) are silently dropped — in practice, items that passed
+/// validation on the way in will never fail here.
+pub fn item_to_wire_map(item: &Item) -> HashMap<AttributeName, AttributeValue> {
+    item.iter()
+        .filter_map(|(k, v)| {
+            AttributeName::try_from(k.clone()).ok().map(|an| (an, v.clone()))
+        })
         .collect()
 }
 

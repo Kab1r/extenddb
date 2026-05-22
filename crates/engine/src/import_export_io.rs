@@ -56,7 +56,7 @@ fn read_dynamodb_json(reader: impl BufRead, max_items: u64) -> Result<Vec<Item>,
             parsed
         };
 
-        let item: Item = serde_json::from_value(item_value).map_err(|_| {
+        let item: Item = extenddb_core::types::item_from_json(item_value).map_err(|_| {
             DynamoDbError::ValidationException(format!(
                 "Invalid DynamoDB item at line {}",
                 line_num + 1

@@ -15,10 +15,16 @@ use crate::create_table::storage_err_to_dynamo;
 use crate::import_export_io::{read_items, validate_path, validate_path_parent};
 use crate::serialize_output;
 use extenddb_core::error::DynamoDbError;
+use aws_sdk_dynamodb_server::model::{KeySchema, TableArn, TableStatus};
 use extenddb_core::types::{
     CreateTableInput, ExportFormat, ImportStatus, ImportTableDescription, ImportTableInput,
-    ImportTableOutput, Item, TableCreationParameters,
+    ImportTableOutput, TableCreationParameters,
 };
+use extenddb_core::types::{
+    ExportDescription, ExportStatus, ExportTableToPointInTimeInput,
+    ExportTableToPointInTimeOutput,
+};
+use extenddb_core::types::item_to_json;
 use extenddb_core::validation::{
     validate_attribute_name_sizes, validate_item_keys, validate_item_size, validate_key_sizes,
 };
@@ -48,7 +54,7 @@ pub async fn handle_import_table(
     let start_time = epoch_seconds();
     let tcp = &input.table_creation_parameters;
 
-    let create_input = create_table_input_from_params(tcp);
+    let create_input = create_table_input_from_params(tcp)?;
 
     let table_desc = ctx
         .storage
@@ -56,8 +62,12 @@ pub async fn handle_import_table(
         .await
         .map_err(storage_err_to_dynamo)?;
 
-    let table_arn = table_desc.table_arn.clone();
-    let table_id = table_desc.table_id.clone();
+    // The generated TableDescription has table_arn: Option<String> and table_id: Option<TableId>.
+    let table_arn: String = table_desc.table_arn.clone().unwrap_or_default();
+    let table_id: Option<String> = table_desc
+        .table_id
+        .as_ref()
+        .map(|id| id.as_str().to_owned());
 
     wait_for_table_active(ctx, &tcp.table_name).await?;
 
@@ -138,7 +148,7 @@ pub async fn handle_import_table(
         import_arn,
         import_status: ImportStatus::Completed,
         table_arn,
-        table_id: Some(table_id),
+        table_id,
         file_source: input.file_source,
         input_format: input.input_format,
         table_creation_parameters: input.table_creation_parameters,
@@ -174,7 +184,7 @@ pub async fn handle_export_table(
         ));
     }
 
-    let input: extenddb_core::types::ExportTableToPointInTimeInput =
+    let input: ExportTableToPointInTimeInput =
         serde_json::from_value(body).map_err(crate::deserialize_error)?;
 
     let start_time = epoch_seconds();
@@ -188,12 +198,15 @@ pub async fn handle_export_table(
         .await
         .map_err(storage_err_to_dynamo)?;
 
+    let table_name_arn = TableArn::try_from(table_name.clone()).map_err(|_| {
+        DynamoDbError::ValidationException(format!("Invalid table name: {table_name}"))
+    })?;
     let table_desc = ctx
         .storage
         .describe_table(
             &ctx.account_id,
             extenddb_core::types::DescribeTableInput {
-                table_name: table_name.clone(),
+                table_name: table_name_arn,
             },
         )
         .await
@@ -216,7 +229,7 @@ pub async fn handle_export_table(
 
     let mut item_count: i64 = 0;
     let max_export_items = ctx.limits.max_export_item_count;
-    let mut exclusive_start_key: Option<Item> = None;
+    let mut exclusive_start_key: Option<extenddb_core::types::Item> = None;
     loop {
         let (items, last_key) = ctx
             .storage
@@ -240,7 +253,10 @@ pub async fn handle_export_table(
         }
 
         for item in &items {
-            let wrapper = serde_json::json!({"Item": item});
+            // Use av_serde helper to convert Item (BTreeMap<String, AttributeValue>) to
+            // a serde_json::Value, since AttributeValue doesn't implement serde::Serialize.
+            let item_json = item_to_json(item);
+            let wrapper = serde_json::json!({"Item": item_json});
             let mut line = serde_json::to_string(&wrapper).map_err(|e| {
                 tracing::error!(internal_error = %e, "failed to serialize export item");
                 DynamoDbError::InternalServerError("Internal server error".to_owned())
@@ -262,11 +278,17 @@ pub async fn handle_export_table(
     let end_time = epoch_seconds();
     let export_arn = format!("{}:export/{}", input.table_arn, uuid::Uuid::new_v4());
 
-    let description = extenddb_core::types::ExportDescription {
+    // The generated TableDescription has table_id: Option<TableId>.
+    let table_id: Option<String> = table_desc
+        .table_id
+        .as_ref()
+        .map(|id| id.as_str().to_owned());
+
+    let description = ExportDescription {
         export_arn,
-        export_status: extenddb_core::types::ExportStatus::Completed,
+        export_status: ExportStatus::Completed,
         table_arn: input.table_arn,
-        table_id: Some(table_desc.table_id),
+        table_id,
         export_format,
         item_count,
         billed_size_bytes: 0,
@@ -276,17 +298,30 @@ pub async fn handle_export_table(
         failure_message: None,
     };
 
-    serialize_output(&extenddb_core::types::ExportTableToPointInTimeOutput {
+    serialize_output(&ExportTableToPointInTimeOutput {
         export_description: description,
     })
 }
 
-fn create_table_input_from_params(tcp: &TableCreationParameters) -> CreateTableInput {
-    CreateTableInput {
-        table_name: tcp.table_name.clone(),
-        attribute_definitions: tcp.attribute_definitions.clone(),
-        key_schema: tcp.key_schema.clone(),
-        billing_mode: tcp.billing_mode,
+fn create_table_input_from_params(
+    tcp: &TableCreationParameters,
+) -> Result<CreateTableInput, DynamoDbError> {
+    // The generated CreateTableInput uses TableArn for table_name and KeySchema (newtype) for key_schema.
+    let table_name = TableArn::try_from(tcp.table_name.clone()).map_err(|_| {
+        DynamoDbError::ValidationException(format!(
+            "Invalid table name: {}",
+            tcp.table_name
+        ))
+    })?;
+    let key_schema = KeySchema::try_from(tcp.key_schema.clone()).map_err(|_| {
+        DynamoDbError::ValidationException("Key schema must have at least one element".to_owned())
+    })?;
+
+    Ok(CreateTableInput {
+        table_name,
+        attribute_definitions: Some(tcp.attribute_definitions.clone()),
+        key_schema: Some(key_schema),
+        billing_mode: tcp.billing_mode.clone(),
         provisioned_throughput: tcp.provisioned_throughput.clone(),
         global_secondary_indexes: tcp.global_secondary_indexes.clone(),
         local_secondary_indexes: None,
@@ -295,27 +330,35 @@ fn create_table_input_from_params(tcp: &TableCreationParameters) -> CreateTableI
         tags: None,
         deletion_protection_enabled: None,
         table_class: None,
-    }
+        warm_throughput: None,
+        resource_policy: None,
+        on_demand_throughput: None,
+        global_table_source_arn: None,
+        global_table_settings_replication_mode: None,
+    })
 }
 
 async fn wait_for_table_active(
     ctx: &OperationContext,
     table_name: &str,
 ) -> Result<(), DynamoDbError> {
-    use extenddb_core::types::{DescribeTableInput, TableStatus};
+    use extenddb_core::types::DescribeTableInput;
 
     for _ in 0..120 {
+        let table_name_arn = TableArn::try_from(table_name.to_owned()).map_err(|_| {
+            DynamoDbError::ValidationException(format!("Invalid table name: {table_name}"))
+        })?;
         let desc = ctx
             .storage
             .describe_table(
                 &ctx.account_id,
                 DescribeTableInput {
-                    table_name: table_name.to_owned(),
+                    table_name: table_name_arn,
                 },
             )
             .await
             .map_err(storage_err_to_dynamo)?;
-        if desc.table_status == TableStatus::Active {
+        if desc.table_status == Some(TableStatus::Active) {
             return Ok(());
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;

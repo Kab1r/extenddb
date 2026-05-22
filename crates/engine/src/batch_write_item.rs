@@ -5,25 +5,22 @@
 
 use std::collections::HashMap;
 
-use serde_json::Value;
-
+use aws_sdk_dynamodb_server::model::TableArn;
 use extenddb_core::error::DynamoDbError;
 use extenddb_core::expression::ExpressionMaps;
 use extenddb_core::types::{
-    BatchWriteItemInput, BatchWriteItemOutput, Item, KeySchemaElement, ReturnItemCollectionMetrics,
-    WriteRequest, extract_key, item_size_bytes,
+    BatchWriteItemInput, BatchWriteItemOutput, Item, KeySchemaElement, ReturnConsumedCapacity,
+    ReturnItemCollectionMetrics, WriteRequest, extract_key, item_size_bytes,
 };
 use extenddb_core::validation::{
     validate_attribute_name_sizes, validate_batch_item_keys, validate_batch_key_only,
-    validate_item_size, validate_key_sizes,
+    validate_item_size, validate_key_sizes, wire_map_to_item,
 };
 
 use crate::OperationContext;
 use crate::capacity_helpers;
 use crate::create_table::storage_err_to_dynamo;
-use crate::serialize_output;
 use crate::stream_capture;
-use crate::{DispatchMetrics, DispatchResult};
 
 /// Maximum number of write requests across all tables in a single `BatchWriteItem`.
 const MAX_BATCH_WRITE_ITEMS: usize = 25;
@@ -38,37 +35,41 @@ const MAX_BATCH_WRITE_ITEMS: usize = 25;
 ///
 /// Returns `DynamoDbError` for validation failures, missing tables, or storage errors.
 pub async fn handle_batch_write_item(
-    body: Value,
+    input: BatchWriteItemInput,
     ctx: &OperationContext,
-) -> Result<DispatchResult, DynamoDbError> {
-    let input: BatchWriteItemInput =
-        serde_json::from_value(body).map_err(crate::deserialize_error)?;
-
+) -> Result<BatchWriteItemOutput, DynamoDbError> {
     // Validate: RequestItems must not be empty
-    if input.request_items.is_empty() {
+    if input.request_items.inner().is_empty() {
         return Err(DynamoDbError::ValidationException(
             "The requestItems parameter is required for BatchWriteItem".to_owned(),
         ));
     }
 
     // Validate: per-table operations <= 25
-    for (table_name, reqs) in &input.request_items {
-        if reqs.len() > MAX_BATCH_WRITE_ITEMS {
+    for (table_name, reqs) in input.request_items.inner() {
+        if reqs.inner().len() > MAX_BATCH_WRITE_ITEMS {
             let items_repr = reqs
+                .inner()
                 .iter()
                 .map(|_| "WriteRequest")
                 .collect::<Vec<_>>()
                 .join(", ");
             return Err(DynamoDbError::ValidationException(format!(
-                "1 validation error detected: Value '{{{table_name}=[{items_repr}]}}' at 'requestItems' failed to satisfy constraint: \
+                "1 validation error detected: Value '{{{table}=[{items_repr}]}}' at 'requestItems' failed to satisfy constraint: \
                  Map value must satisfy constraint: [Member must have length less than or equal to 25, \
-                 Member must have length greater than or equal to 1]"
+                 Member must have length greater than or equal to 1]",
+                table = table_name.as_str()
             )));
         }
     }
 
     // Validate: total operations across all tables <= 25
-    let total_ops: usize = input.request_items.values().map(|r| r.len()).sum();
+    let total_ops: usize = input
+        .request_items
+        .inner()
+        .values()
+        .map(|r| r.inner().len())
+        .sum();
     if total_ops > MAX_BATCH_WRITE_ITEMS {
         return Err(DynamoDbError::ValidationException(
             "Too many items requested for the BatchWriteItem call".to_owned(),
@@ -76,17 +77,18 @@ pub async fn handle_batch_write_item(
     }
 
     // Validate: each table must have at least one request
-    for (table_name, reqs) in &input.request_items {
-        if reqs.is_empty() {
+    for (table_name, reqs) in input.request_items.inner() {
+        if reqs.inner().is_empty() {
             return Err(DynamoDbError::ValidationException(format!(
-                "1 validation error detected: Value '[]' at 'requestItems.{table_name}.member' failed to satisfy constraint: Member must have length greater than or equal to 1"
+                "1 validation error detected: Value '[]' at 'requestItems.{}.member' failed to satisfy constraint: Member must have length greater than or equal to 1",
+                table_name.as_str()
             )));
         }
     }
 
     // Validate: each WriteRequest has exactly one of PutRequest or DeleteRequest
-    for reqs in input.request_items.values() {
-        for wr in reqs {
+    for reqs in input.request_items.inner().values() {
+        for wr in reqs.inner() {
             match (&wr.put_request, &wr.delete_request) {
                 (None, None) | (Some(_), Some(_)) => {
                     return Err(DynamoDbError::ValidationException(
@@ -99,56 +101,63 @@ pub async fn handle_batch_write_item(
     }
 
     let empty_maps = ExpressionMaps::default();
-    let mut all_icm: HashMap<String, Vec<extenddb_core::types::ItemCollectionMetrics>> =
+    let mut all_icm: HashMap<TableArn, Vec<extenddb_core::types::ItemCollectionMetrics>> =
         HashMap::new();
     let mut total_wcu: f64 = 0.0;
     let mut per_table_wcu: HashMap<String, f64> = HashMap::new();
+    let ricm = input
+        .return_item_collection_metrics
+        .unwrap_or(ReturnItemCollectionMetrics::None);
 
-    for (table_name, reqs) in &input.request_items {
+    for (table_name, reqs) in input.request_items.inner() {
         let key_info = ctx
             .storage
-            .table_key_info(&ctx.account_id, table_name)
+            .table_key_info(&ctx.account_id, table_name.as_str())
             .await
             .map_err(storage_err_to_dynamo)?;
 
         // Validate: no duplicate keys within the same table (using key schema)
-        validate_no_duplicate_keys(reqs, &key_info.key_schema)?;
+        validate_no_duplicate_keys(reqs.inner(), &key_info.key_schema)?;
 
         let view_type = stream_capture::stream_view_type(&key_info);
 
-        for wr in reqs {
+        for wr in reqs.inner() {
             if let Some(put) = &wr.put_request {
+                let item: Item = wire_map_to_item(&put.item);
                 validate_batch_item_keys(
-                    &put.item,
+                    &item,
                     &key_info.key_schema,
                     &key_info.attribute_definitions,
                 )?;
-                validate_item_size(&put.item, ctx.limits.max_item_size_bytes)?;
-                validate_attribute_name_sizes(&put.item, &ctx.limits)?;
-                validate_key_sizes(&put.item, &key_info.key_schema, &ctx.limits)?;
+                validate_item_size(&item, ctx.limits.max_item_size_bytes)?;
+                validate_attribute_name_sizes(&item, &ctx.limits)?;
+                validate_key_sizes(&item, &key_info.key_schema, &ctx.limits)?;
 
-                collect_icm_if_needed(
-                    input.return_item_collection_metrics,
-                    &key_info,
-                    &put.item,
-                    table_name,
-                    &mut all_icm,
-                );
+                if let Some(m) = capacity_helpers::item_metrics(
+                    ricm.clone(),
+                    &key_info.key_schema,
+                    &item,
+                    key_info.has_lsi,
+                ) {
+                    all_icm.entry(table_name.clone()).or_default().push(m);
+                }
 
-                let stream = view_type.map(|vt| extenddb_storage::StreamCapture {
+                let stream = view_type.clone().map(|vt| extenddb_storage::StreamCapture {
                     view_type: vt,
                     user_identity: None,
                     region: ctx.region.clone(),
                 });
                 let need_old_for_stream = stream.is_some();
-                let item_wcu = capacity_helpers::write_capacity_units(item_size_bytes(&put.item));
+                let item_wcu = capacity_helpers::write_capacity_units(item_size_bytes(&item));
                 total_wcu += item_wcu;
-                *per_table_wcu.entry(table_name.clone()).or_default() += item_wcu;
+                *per_table_wcu
+                    .entry(table_name.as_str().to_owned())
+                    .or_default() += item_wcu;
                 let _old_item = ctx
                     .storage
                     .put_item(
                         &key_info,
-                        put.item.clone(),
+                        item,
                         need_old_for_stream,
                         None,
                         &empty_maps,
@@ -157,21 +166,23 @@ pub async fn handle_batch_write_item(
                     .await
                     .map_err(storage_err_to_dynamo)?;
             } else if let Some(del) = &wr.delete_request {
+                let key_item: Item = wire_map_to_item(&del.key);
                 validate_batch_key_only(
-                    &del.key,
+                    &key_item,
                     &key_info.key_schema,
                     &key_info.attribute_definitions,
                 )?;
 
-                collect_icm_if_needed(
-                    input.return_item_collection_metrics,
-                    &key_info,
-                    &del.key,
-                    table_name,
-                    &mut all_icm,
-                );
+                if let Some(m) = capacity_helpers::item_metrics(
+                    ricm.clone(),
+                    &key_info.key_schema,
+                    &key_item,
+                    key_info.has_lsi,
+                ) {
+                    all_icm.entry(table_name.clone()).or_default().push(m);
+                }
 
-                let stream = view_type.map(|vt| extenddb_storage::StreamCapture {
+                let stream = view_type.clone().map(|vt| extenddb_storage::StreamCapture {
                     view_type: vt,
                     user_identity: None,
                     region: ctx.region.clone(),
@@ -179,14 +190,16 @@ pub async fn handle_batch_write_item(
                 let need_old_for_stream = stream.is_some();
                 // TODO(fidelity): DynamoDB charges WCU based on old item size for deletes,
                 // but old item size is not available here. Using key size as lower bound.
-                let item_wcu = capacity_helpers::write_capacity_units(item_size_bytes(&del.key));
+                let item_wcu = capacity_helpers::write_capacity_units(item_size_bytes(&key_item));
                 total_wcu += item_wcu;
-                *per_table_wcu.entry(table_name.clone()).or_default() += item_wcu;
+                *per_table_wcu
+                    .entry(table_name.as_str().to_owned())
+                    .or_default() += item_wcu;
                 let _old_item = ctx
                     .storage
                     .delete_item(
                         &key_info,
-                        &del.key,
+                        &key_item,
                         need_old_for_stream,
                         None,
                         &empty_maps,
@@ -199,15 +212,16 @@ pub async fn handle_batch_write_item(
     }
 
     let consumed_capacity = capacity_helpers::batch_write_capacity(
-        input.return_consumed_capacity,
+        input
+            .return_consumed_capacity
+            .unwrap_or(ReturnConsumedCapacity::None),
         per_table_wcu.iter().map(|(t, cu)| (t.as_str(), *cu)),
     );
 
-    // Per-item WCU already accumulated above (M-1: DynamoDB rounds per item, then sums).
-    let wcu = total_wcu;
+    let _ = total_wcu;
 
     let output = BatchWriteItemOutput {
-        unprocessed_items: HashMap::new(),
+        unprocessed_items: None,
         consumed_capacity,
         item_collection_metrics: if all_icm.is_empty() {
             None
@@ -215,14 +229,7 @@ pub async fn handle_batch_write_item(
             Some(all_icm)
         },
     };
-    let body = serialize_output(&output)?;
-    Ok(DispatchResult {
-        body,
-        metrics: DispatchMetrics {
-            write_capacity_units: wcu,
-            ..Default::default()
-        },
-    })
+    Ok(output)
 }
 
 /// Validate that no two write requests in the same table target the same key.
@@ -252,25 +259,11 @@ fn validate_no_duplicate_keys(
 /// Extract the key attributes from a `WriteRequest` for duplicate detection.
 fn extract_write_key(wr: &WriteRequest, key_schema: &[KeySchemaElement]) -> Item {
     if let Some(put) = &wr.put_request {
-        extract_key(&put.item, key_schema)
+        let item = wire_map_to_item(&put.item);
+        extract_key(&item, key_schema)
     } else if let Some(del) = &wr.delete_request {
-        del.key.clone()
+        wire_map_to_item(&del.key)
     } else {
         Item::new()
-    }
-}
-
-/// Collect `ItemCollectionMetrics` for a single item if requested and the table has an LSI.
-fn collect_icm_if_needed(
-    ricm: ReturnItemCollectionMetrics,
-    key_info: &extenddb_core::types::TableKeyInfo,
-    item_or_key: &Item,
-    table_name: &str,
-    all_icm: &mut HashMap<String, Vec<extenddb_core::types::ItemCollectionMetrics>>,
-) {
-    if let Some(m) =
-        capacity_helpers::item_metrics(ricm, &key_info.key_schema, item_or_key, key_info.has_lsi)
-    {
-        all_icm.entry(table_name.to_owned()).or_default().push(m);
     }
 }

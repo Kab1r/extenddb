@@ -3,18 +3,20 @@
 
 //! `DeleteItem` operation handler.
 
-use serde_json::Value;
+use std::collections::HashMap;
 
 use extenddb_core::error::DynamoDbError;
-use extenddb_core::types::{DeleteItemInput, DeleteItemOutput, ReturnValues, item_size_bytes};
+use extenddb_core::types::{
+    DeleteItemInput, DeleteItemOutput, ReturnConsumedCapacity, ReturnItemCollectionMetrics,
+    ReturnValues, ReturnValuesOnConditionCheckFailure, item_size_bytes,
+};
+use extenddb_core::validation::{item_to_wire_map, wire_map_to_item};
 
 use crate::OperationContext;
 use crate::capacity_helpers;
 use crate::create_table::{storage_err_to_dynamo, storage_err_to_dynamo_with_ccf};
 use crate::expression_helpers::resolve_condition;
-use crate::serialize_output;
 use crate::stream_capture;
-use crate::{DispatchMetrics, DispatchResult};
 
 /// Handle a `DeleteItem` request.
 ///
@@ -24,26 +26,11 @@ use crate::{DispatchMetrics, DispatchResult};
 ///
 /// Returns `DynamoDbError` for validation failures, missing tables, or storage errors.
 pub async fn handle_delete_item(
-    body: Value,
+    input: DeleteItemInput,
     ctx: &OperationContext,
-) -> Result<DispatchResult, DynamoDbError> {
-    crate::validate_enum_fields(
-        &body,
-        &[
-            ("ReturnValues", "returnValues", &["NONE", "ALL_OLD"]),
-            (
-                "ReturnConsumedCapacity",
-                "returnConsumedCapacity",
-                &["INDEXES", "TOTAL", "NONE"],
-            ),
-        ],
-    )?;
-    let input: DeleteItemInput = serde_json::from_value(body).map_err(crate::deserialize_error)?;
-
-    extenddb_core::validation::validate_table_name(&input.table_name, &ctx.limits)?;
-
+) -> Result<DeleteItemOutput, DynamoDbError> {
     let key_info = ctx
-        .table_key_info(&input.table_name)
+        .table_key_info(input.table_name.as_str())
         .await
         .map_err(storage_err_to_dynamo)?;
 
@@ -54,11 +41,19 @@ pub async fn handle_delete_item(
         &key_info.attribute_definitions,
     )?;
 
+    // Convert legacy Expected map from AttributeName keys to String keys.
+    let expected_as_str: Option<HashMap<String, extenddb_core::types::ExpectedAttributeValue>> =
+        input.expected.as_ref().map(|m| {
+            m.iter()
+                .map(|(k, v)| (k.as_str().to_owned(), v.clone()))
+                .collect()
+        });
+
     let (condition, maps) = resolve_condition(
         input.condition_expression.as_deref(),
         input.expression_attribute_names.as_ref(),
         input.expression_attribute_values.as_ref(),
-        input.expected.as_ref(),
+        expected_as_str.as_ref(),
         input.conditional_operator,
         &ctx.limits,
     )?;
@@ -75,7 +70,10 @@ pub async fn handle_delete_item(
         )?;
     }
 
-    let return_old = input.return_values == ReturnValues::AllOld;
+    let return_old = matches!(input.return_values, Some(ref rv) if rv == &ReturnValues::AllOld);
+
+    // Convert wire key to internal Item for storage.
+    let key_item = wire_map_to_item(&input.key);
 
     let view_type = stream_capture::stream_view_type(&key_info);
     let stream = view_type.map(|vt| extenddb_storage::StreamCapture {
@@ -89,7 +87,7 @@ pub async fn handle_delete_item(
         .storage
         .delete_item(
             &key_info,
-            &input.key,
+            &key_item,
             return_old || need_old_for_stream,
             condition.as_ref(),
             &maps,
@@ -97,7 +95,12 @@ pub async fn handle_delete_item(
         )
         .await
         .map_err(|e| {
-            storage_err_to_dynamo_with_ccf(e, input.return_values_on_condition_check_failure)
+            storage_err_to_dynamo_with_ccf(
+                e,
+                input
+                    .return_values_on_condition_check_failure
+                    .unwrap_or(ReturnValuesOnConditionCheckFailure::None),
+            )
         })?;
 
     // Stream records are now captured atomically within the storage transaction.
@@ -106,29 +109,30 @@ pub async fn handle_delete_item(
     let wcu = capacity_helpers::write_capacity_units(
         old_item
             .as_ref()
-            .map_or_else(|| item_size_bytes(&input.key), item_size_bytes),
+            .map_or_else(|| item_size_bytes(&key_item), item_size_bytes),
     );
 
     let output = DeleteItemOutput {
-        attributes: if return_old { old_item } else { None },
+        attributes: if return_old {
+            old_item.map(|i| item_to_wire_map(&i))
+        } else {
+            None
+        },
         consumed_capacity: capacity_helpers::write_capacity(
-            input.return_consumed_capacity,
-            &input.table_name,
+            input
+                .return_consumed_capacity
+                .unwrap_or(ReturnConsumedCapacity::None),
+            input.table_name.as_str(),
             wcu,
         ),
         item_collection_metrics: capacity_helpers::item_metrics(
-            input.return_item_collection_metrics,
+            input
+                .return_item_collection_metrics
+                .unwrap_or(ReturnItemCollectionMetrics::None),
             &key_info.key_schema,
-            &input.key,
+            &key_item,
             key_info.has_lsi,
         ),
     };
-    let body = serialize_output(&output)?;
-    Ok(DispatchResult {
-        body,
-        metrics: DispatchMetrics {
-            write_capacity_units: wcu,
-            ..Default::default()
-        },
-    })
+    Ok(output)
 }

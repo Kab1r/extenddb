@@ -8,25 +8,24 @@
 
 use std::collections::HashMap;
 
-use serde_json::Value;
-
+use aws_sdk_dynamodb_server::model::AttributeName;
 use extenddb_core::error::DynamoDbError;
 use extenddb_core::expression::{
     ExpressionMaps, PathElement, UpdateAction, parse_update_from, tokenize_for,
     validate_no_reserved_words,
 };
 use extenddb_core::types::{
-    AttributeValue, Item, ReturnValues, TableKeyInfo, UpdateItemInput, UpdateItemOutput,
-    item_size_bytes,
+    AttributeValue, AttributeValueUpdate, Item, ReturnConsumedCapacity,
+    ReturnItemCollectionMetrics, ReturnValues, ReturnValuesOnConditionCheckFailure, TableKeyInfo,
+    UpdateItemInput, UpdateItemOutput, item_size_bytes,
 };
+use extenddb_core::validation::{item_to_wire_map, wire_map_to_item};
 
 use crate::OperationContext;
 use crate::capacity_helpers;
 use crate::create_table::{storage_err_to_dynamo, storage_err_to_dynamo_with_ccf};
 use crate::expression_helpers::resolve_condition;
-use crate::serialize_output;
 use crate::stream_capture;
-use crate::{DispatchMetrics, DispatchResult};
 
 /// Handle an `UpdateItem` request.
 ///
@@ -37,30 +36,11 @@ use crate::{DispatchMetrics, DispatchResult};
 ///
 /// Returns `DynamoDbError` for validation failures, missing tables, or storage errors.
 pub async fn handle_update_item(
-    body: Value,
+    input: UpdateItemInput,
     ctx: &OperationContext,
-) -> Result<DispatchResult, DynamoDbError> {
-    crate::validate_enum_fields(
-        &body,
-        &[
-            (
-                "ReturnValues",
-                "returnValues",
-                &["NONE", "ALL_OLD", "ALL_NEW", "UPDATED_OLD", "UPDATED_NEW"],
-            ),
-            (
-                "ReturnConsumedCapacity",
-                "returnConsumedCapacity",
-                &["INDEXES", "TOTAL", "NONE"],
-            ),
-        ],
-    )?;
-    let input: UpdateItemInput = serde_json::from_value(body).map_err(crate::deserialize_error)?;
-
-    extenddb_core::validation::validate_table_name(&input.table_name, &ctx.limits)?;
-
+) -> Result<UpdateItemOutput, DynamoDbError> {
     let key_info = ctx
-        .table_key_info(&input.table_name)
+        .table_key_info(input.table_name.as_str())
         .await
         .map_err(storage_err_to_dynamo)?;
 
@@ -79,31 +59,33 @@ pub async fn handle_update_item(
     } else {
         (
             input.update_expression.clone(),
-            HashMap::new(),
-            HashMap::new(),
+            HashMap::<String, AttributeValue>::new(),
+            HashMap::<String, AttributeName>::new(),
         )
     };
 
     // Merge extra expression values from desugaring with any existing ones.
-    let effective_expr_values = if extra_expr_values.is_empty() {
-        input.expression_attribute_values.clone()
-    } else {
-        let mut merged = input
-            .expression_attribute_values
-            .clone()
-            .unwrap_or_default();
-        merged.extend(extra_expr_values);
-        Some(merged)
-    };
+    let effective_expr_values: Option<HashMap<String, AttributeValue>> =
+        if extra_expr_values.is_empty() {
+            input.expression_attribute_values.clone()
+        } else {
+            let mut merged = input
+                .expression_attribute_values
+                .clone()
+                .unwrap_or_default();
+            merged.extend(extra_expr_values);
+            Some(merged)
+        };
 
     // Merge extra expression attribute names from desugaring with any existing ones.
-    let effective_expr_names = if extra_expr_names.is_empty() {
-        input.expression_attribute_names.clone()
-    } else {
-        let mut merged = input.expression_attribute_names.clone().unwrap_or_default();
-        merged.extend(extra_expr_names);
-        Some(merged)
-    };
+    let effective_expr_names: Option<HashMap<String, AttributeName>> =
+        if extra_expr_names.is_empty() {
+            input.expression_attribute_names.clone()
+        } else {
+            let mut merged = input.expression_attribute_names.clone().unwrap_or_default();
+            merged.extend(extra_expr_names);
+            Some(merged)
+        };
 
     extenddb_core::validation::validate_update_item(
         &input,
@@ -112,11 +94,19 @@ pub async fn handle_update_item(
         &key_info.attribute_definitions,
     )?;
 
+    // Convert legacy Expected map from AttributeName keys to String keys.
+    let expected_as_str: Option<HashMap<String, extenddb_core::types::ExpectedAttributeValue>> =
+        input.expected.as_ref().map(|m| {
+            m.iter()
+                .map(|(k, v)| (k.as_str().to_owned(), v.clone()))
+                .collect()
+        });
+
     let (condition, maps) = resolve_condition(
         input.condition_expression.as_deref(),
         effective_expr_names.as_ref(),
         effective_expr_values.as_ref(),
-        input.expected.as_ref(),
+        expected_as_str.as_ref(),
         input.conditional_operator,
         &ctx.limits,
     )?;
@@ -150,12 +140,15 @@ pub async fn handle_update_item(
 
     let return_old = matches!(
         input.return_values,
-        ReturnValues::AllOld | ReturnValues::UpdatedOld
+        Some(ReturnValues::AllOld) | Some(ReturnValues::UpdatedOld)
     );
     let return_new = matches!(
         input.return_values,
-        ReturnValues::AllNew | ReturnValues::UpdatedNew
+        Some(ReturnValues::AllNew) | Some(ReturnValues::UpdatedNew)
     );
+
+    // Convert wire key to internal Item for storage.
+    let key_item = wire_map_to_item(&input.key);
 
     let view_type = stream_capture::stream_view_type(&key_info);
     let stream = view_type.map(|vt| extenddb_storage::StreamCapture {
@@ -170,7 +163,7 @@ pub async fn handle_update_item(
         .storage
         .update_item(
             &key_info,
-            &input.key,
+            &key_item,
             &actions,
             return_old || need_old_for_stream,
             return_new || need_new_for_stream,
@@ -180,7 +173,12 @@ pub async fn handle_update_item(
         )
         .await
         .map_err(|e| {
-            storage_err_to_dynamo_with_ccf(e, input.return_values_on_condition_check_failure)
+            storage_err_to_dynamo_with_ccf(
+                e,
+                input
+                    .return_values_on_condition_check_failure
+                    .unwrap_or(ReturnValuesOnConditionCheckFailure::None),
+            )
         })?;
 
     // Stream records are now captured atomically within the storage transaction.
@@ -194,39 +192,36 @@ pub async fn handle_update_item(
     // UPDATED_OLD and UPDATED_NEW return only the attributes that were
     // targeted by the update expression (top-level attribute of each action path).
     let attributes = match input.return_values {
-        ReturnValues::None => None,
-        ReturnValues::AllOld => old_item,
-        ReturnValues::AllNew => new_item,
-        ReturnValues::UpdatedOld => {
-            old_item.map(|item| filter_to_updated_attrs(&item, &actions, &maps))
-        }
-        ReturnValues::UpdatedNew => {
-            new_item.map(|item| filter_to_updated_attrs(&item, &actions, &maps))
-        }
+        None | Some(ReturnValues::None) => None,
+        Some(ReturnValues::AllOld) => old_item.map(|i| item_to_wire_map(&i)),
+        Some(ReturnValues::AllNew) => new_item.map(|i| item_to_wire_map(&i)),
+        Some(ReturnValues::UpdatedOld) => old_item
+            .map(|item| item_to_wire_map(&filter_to_updated_attrs(&item, &actions, &maps))),
+        Some(ReturnValues::UpdatedNew) => new_item
+            .map(|item| item_to_wire_map(&filter_to_updated_attrs(&item, &actions, &maps))),
+        // Non-exhaustive: treat unknown variants as None.
+        _ => None,
     };
 
     let output = UpdateItemOutput {
         attributes,
         consumed_capacity: capacity_helpers::write_capacity(
-            input.return_consumed_capacity,
-            &input.table_name,
+            input
+                .return_consumed_capacity
+                .unwrap_or(ReturnConsumedCapacity::None),
+            input.table_name.as_str(),
             wcu,
         ),
         item_collection_metrics: capacity_helpers::item_metrics(
-            input.return_item_collection_metrics,
+            input
+                .return_item_collection_metrics
+                .unwrap_or(ReturnItemCollectionMetrics::None),
             &key_info.key_schema,
-            &input.key,
+            &key_item,
             key_info.has_lsi,
         ),
     };
-    let body = serialize_output(&output)?;
-    Ok(DispatchResult {
-        body,
-        metrics: DispatchMetrics {
-            write_capacity_units: wcu,
-            ..Default::default()
-        },
-    })
+    Ok(output)
 }
 
 /// Validate that no update action targets a key attribute.
@@ -252,11 +247,11 @@ fn validate_no_key_updates(
                 name.as_str()
             };
             for ks in &key_info.key_schema {
-                if ks.attribute_name == resolved {
+                if ks.attribute_name.as_str() == resolved {
                     return Err(DynamoDbError::ValidationException(format!(
                         "One or more parameter values were invalid: Cannot update attribute {}. \
                          This attribute is part of the key",
-                        ks.attribute_name
+                        ks.attribute_name.as_str()
                     )));
                 }
             }
@@ -296,7 +291,7 @@ fn filter_to_updated_attrs(item: &Item, actions: &[UpdateAction], maps: &Express
 type DesugarResult = (
     Option<String>,
     HashMap<String, AttributeValue>,
-    HashMap<String, String>,
+    HashMap<String, AttributeName>,
 );
 
 /// Desugar legacy `AttributeUpdates` into an `UpdateExpression` string and
@@ -309,7 +304,7 @@ type DesugarResult = (
 /// - `DELETE` without value → `REMOVE #attr`
 /// - `ADD` → `ADD #attr :val`
 fn desugar_attribute_updates(
-    updates: &HashMap<String, extenddb_core::types::AttributeValueUpdate>,
+    updates: &HashMap<AttributeName, AttributeValueUpdate>,
 ) -> Result<DesugarResult, DynamoDbError> {
     if updates.is_empty() {
         return Ok((None, HashMap::new(), HashMap::new()));
@@ -319,11 +314,16 @@ fn desugar_attribute_updates(
     let mut remove_clauses = Vec::new();
     let mut add_clauses = Vec::new();
     let mut delete_clauses = Vec::new();
-    let mut expr_values = HashMap::new();
-    let mut expr_names = HashMap::new();
+    let mut expr_values: HashMap<String, AttributeValue> = HashMap::new();
+    let mut expr_names: HashMap<String, AttributeName> = HashMap::new();
 
     for (idx, (attr_name, update)) in updates.iter().enumerate() {
-        let action = update.action.to_uppercase();
+        let action = update
+            .action
+            .as_ref()
+            .map(|a| a.as_str())
+            .unwrap_or("PUT")
+            .to_uppercase();
         let val_placeholder = format!(":_au{idx}");
         // Use name placeholders to avoid reserved-word collisions.
         let name_placeholder = format!("#_an{idx}");
@@ -333,7 +333,7 @@ fn desugar_attribute_updates(
             "PUT" => {
                 let value = update.value.clone().ok_or_else(|| {
                     DynamoDbError::ValidationException(format!(
-                        "One or more parameter values were invalid: Value must be specified for PUT action on attribute {attr_name}"
+                        "One or more parameter values were invalid: Value must be specified for PUT action on attribute {}", attr_name.as_str()
                     ))
                 })?;
                 set_clauses.push(format!("{name_placeholder} = {val_placeholder}"));
@@ -352,7 +352,7 @@ fn desugar_attribute_updates(
             "ADD" => {
                 let value = update.value.clone().ok_or_else(|| {
                     DynamoDbError::ValidationException(format!(
-                        "One or more parameter values were invalid: Value must be specified for ADD action on attribute {attr_name}"
+                        "One or more parameter values were invalid: Value must be specified for ADD action on attribute {}", attr_name.as_str()
                     ))
                 })?;
                 add_clauses.push(format!("{name_placeholder} {val_placeholder}"));
@@ -360,8 +360,9 @@ fn desugar_attribute_updates(
             }
             other => {
                 return Err(DynamoDbError::ValidationException(format!(
-                    "1 validation error detected: Value '{other}' at 'attributeUpdates.{attr_name}.member.action' \
-                     failed to satisfy constraint: Member must satisfy enum value set: [ADD, PUT, DELETE]"
+                    "1 validation error detected: Value '{other}' at 'attributeUpdates.{}.member.action' \
+                     failed to satisfy constraint: Member must satisfy enum value set: [ADD, PUT, DELETE]",
+                    attr_name.as_str()
                 )));
             }
         }

@@ -78,7 +78,7 @@ pub(crate) async fn authorize_request(
 
     let pk_attr = key_info
         .as_ref()
-        .map(|ki| ki.key_schema[0].attribute_name.clone());
+        .map(|ki| ki.key_schema[0].attribute_name.as_str().to_owned());
 
     let params = extenddb_auth::policy::context::RequestParams {
         leading_keys: extract_leading_keys(input, operation, pk_attr.as_deref()),

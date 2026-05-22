@@ -10,6 +10,9 @@ license.workspace = true
 [dependencies]
 extenddb-core = { workspace = true }
 extenddb-storage = { workspace = true }
+aws-sdk-dynamodb-server = { workspace = true }
+aws-sdk-dynamodbstreams-server = { workspace = true }
+aws-smithy-http-server = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
@@ -20,3 +23,6 @@ hmac = "0.12"
 sha2 = "0.10"
 hex = "0.4"
 tokio = { workspace = true }
+bytes = "1"
+http = "1"
+http-body-util = "0.1"

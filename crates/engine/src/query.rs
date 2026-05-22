@@ -5,16 +5,17 @@
 
 use std::collections::HashMap;
 
-use serde_json::Value;
-
+use aws_sdk_dynamodb_server::model::AttributeName;
 use extenddb_core::error::DynamoDbError;
 use extenddb_core::expression::PathElement;
 use extenddb_core::expression::{
     ExpressionMaps, parse_key_condition, parse_projection, tokenize_for,
 };
 use extenddb_core::types::{
-    IndexType, KeyType, QueryInput, QueryOutput, Select, TableKeyInfo, extract_key, item_size_bytes,
+    ConditionalOperator, IndexType, KeyType, QueryInput, QueryOutput, Select, TableKeyInfo,
+    extract_key, item_size_bytes,
 };
+use extenddb_core::validation::{item_to_wire_map, wire_map_to_item};
 
 use crate::OperationContext;
 use crate::capacity_helpers;
@@ -23,8 +24,6 @@ use crate::expression_helpers::{build_expression_maps, parse_optional_filter};
 use crate::index_helpers::combined_lek_key_schema;
 use crate::legacy_filter::{desugar_filter, desugar_key_conditions};
 use crate::read_helpers::apply_post_read;
-use crate::serialize_output;
-use crate::{DispatchMetrics, DispatchResult};
 
 /// Handle a `Query` request.
 ///
@@ -37,14 +36,12 @@ use crate::{DispatchMetrics, DispatchResult};
 /// Returns `DynamoDbError` for validation failures, missing tables, or storage errors.
 #[allow(clippy::cast_possible_wrap)] // item counts won't exceed i64::MAX
 pub async fn handle_query(
-    body: Value,
+    input: QueryInput,
     ctx: &OperationContext,
-) -> Result<DispatchResult, DynamoDbError> {
-    let input: QueryInput = serde_json::from_value(body).map_err(crate::deserialize_error)?;
-
+) -> Result<QueryOutput, DynamoDbError> {
     // P118: Fetch key_info first so we can use table_id for index lookup.
     let key_info = ctx
-        .table_key_info(&input.table_name)
+        .table_key_info(input.table_name.as_str())
         .await
         .map_err(storage_err_to_dynamo)?;
 
@@ -53,7 +50,7 @@ pub async fn handle_query(
     let index_info = if let Some(ref idx_name) = input.index_name {
         Some(
             ctx.storage
-                .index_info_by_table_id(&key_info.table_id, idx_name)
+                .index_info_by_table_id(&key_info.table_id, idx_name.as_str())
                 .await
                 .map_err(storage_err_to_dynamo)?,
         )
@@ -73,8 +70,9 @@ pub async fn handle_query(
     }
 
     // Validate Limit >= 1 (REQ-QUERY-001)
-    if let Some(limit) = input.limit {
-        if limit < 1 {
+    if let Some(ref limit) = input.limit {
+        let limit_val: i32 = limit.clone().into();
+        if limit_val < 1 {
             return Err(DynamoDbError::ValidationException(
                 "1 validation error detected: Value at 'Limit' failed to satisfy constraint: Member must have value greater than or equal to 1".to_owned(),
             ));
@@ -124,7 +122,7 @@ pub async fn handle_query(
     let has_atg = input
         .attributes_to_get
         .as_ref()
-        .is_some_and(|a| !a.is_empty());
+        .is_some_and(|a| !a.inner().is_empty());
 
     if has_pe && has_atg {
         return Err(DynamoDbError::ValidationException(
@@ -151,12 +149,17 @@ pub async fn handle_query(
         )?;
         (parse_key_condition(&tokens)?, None)
     } else if let Some(ref kc) = input.key_conditions {
+        // Convert HashMap<AttributeName, Condition> → HashMap<String, Condition>
+        let kc_str: HashMap<String, extenddb_core::types::Condition> = kc
+            .iter()
+            .map(|(k, v)| (k.as_str().to_owned(), v.clone()))
+            .collect();
         let key_schema_pairs: Vec<(String, bool)> = query_key_info
             .key_schema
             .iter()
-            .map(|ks| (ks.attribute_name.clone(), ks.key_type == KeyType::Hash))
+            .map(|ks| (ks.attribute_name.as_str().to_owned(), ks.key_type == KeyType::Hash))
             .collect();
-        let (kc_parsed, kc_maps) = desugar_key_conditions(kc, &key_schema_pairs)?;
+        let (kc_parsed, kc_maps) = desugar_key_conditions(&kc_str, &key_schema_pairs)?;
         (kc_parsed, Some(kc_maps))
     } else {
         return Err(DynamoDbError::ValidationException(
@@ -175,13 +178,13 @@ pub async fn handle_query(
     // Correct PK/SK assignment when both clauses are equality comparisons.
     // The parser can't distinguish PK from SK without the key schema.
     let pk_attr = &query_key_info.key_schema[0].attribute_name;
-    key_condition.resolve_pk_sk(pk_attr, &effective_maps.names)?;
+    key_condition.resolve_pk_sk(pk_attr.as_str(), &effective_maps.names)?;
 
     // Validate that the partition key is actually referenced in the condition.
     let pk_resolved = resolve_path_attr_name(&key_condition.pk_path, &effective_maps.names);
     if pk_resolved.as_deref() != Some(pk_attr.as_str()) {
         return Err(DynamoDbError::ValidationException(format!(
-            "Query condition missed key schema element: {pk_attr}"
+            "Query condition missed key schema element: {}", pk_attr.as_str()
         )));
     }
 
@@ -223,8 +226,13 @@ pub async fn handle_query(
     // Parse FilterExpression or desugar legacy QueryFilter
     let (filter, filter_maps) = if let Some(ref qf) = input.query_filter {
         if !qf.is_empty() {
-            let cond_op = input.conditional_operator.unwrap_or_default();
-            let (expr, fmaps) = desugar_filter(qf, cond_op)?;
+            // Convert HashMap<AttributeName, Condition> → HashMap<String, Condition>
+            let qf_str: HashMap<String, extenddb_core::types::Condition> = qf
+                .iter()
+                .map(|(k, v)| (k.as_str().to_owned(), v.clone()))
+                .collect();
+            let cond_op = input.conditional_operator.unwrap_or(ConditionalOperator::And);
+            let (expr, fmaps) = desugar_filter(&qf_str, cond_op)?;
             (Some(expr), Some(fmaps))
         } else {
             (
@@ -241,16 +249,20 @@ pub async fn handle_query(
 
     // Validate #name references in filter are defined in ExpressionAttributeNames
     if let Some(ref filter_expr) = filter {
-        let names = input.expression_attribute_names.as_ref();
-        validate_name_refs_in_expr(filter_expr, names, "FilterExpression")?;
+        validate_name_refs_in_expr(
+            filter_expr,
+            input.expression_attribute_names.as_ref(),
+            "FilterExpression",
+        )?;
     }
 
     // Parse ProjectionExpression or desugar legacy AttributesToGet
     let (effective_projection_str, extra_proj_names) = if input.projection_expression.is_some() {
-        (input.projection_expression.clone(), HashMap::new())
+        (input.projection_expression.clone(), HashMap::<String, AttributeName>::new())
     } else if let Some(ref attrs) = input.attributes_to_get {
-        let mut names_map = HashMap::new();
+        let mut names_map = HashMap::<String, AttributeName>::new();
         let placeholders: Vec<String> = attrs
+            .inner()
             .iter()
             .enumerate()
             .map(|(i, attr)| {
@@ -261,7 +273,7 @@ pub async fn handle_query(
             .collect();
         (Some(placeholders.join(", ")), names_map)
     } else {
-        (None, HashMap::new())
+        (None, HashMap::<String, AttributeName>::new())
     };
 
     let projection = if let Some(ref proj_str) = effective_projection_str {
@@ -347,35 +359,44 @@ pub async fn handle_query(
         if !extra_proj_names.is_empty() {
             for (k, v) in &extra_proj_names {
                 let stripped = k.strip_prefix('#').unwrap_or(k);
-                names.insert(stripped.to_owned(), v.clone());
+                names.insert(stripped.to_owned(), v.as_str().to_owned());
             }
         }
         ExpressionMaps::new(names, values)
     };
 
-    // Validate ExclusiveStartKey matches the key schema
-    if let Some(ref start_key) = input.exclusive_start_key {
-        let required = combined_lek_key_schema(&key_info.key_schema, index_info.as_ref());
-        for ks in &required {
-            if !start_key.contains_key(&ks.attribute_name) {
-                return Err(DynamoDbError::ValidationException(
-                    "The provided starting key is invalid".to_owned(),
-                ));
+    // Convert and validate ExclusiveStartKey
+    let exclusive_start_key_item = input
+        .exclusive_start_key
+        .as_ref()
+        .map(|esk| {
+            let required = combined_lek_key_schema(&key_info.key_schema, index_info.as_ref());
+            for ks in &required {
+                if !esk.iter().any(|(k, _)| k.as_str() == ks.attribute_name.as_str()) {
+                    return Err(DynamoDbError::ValidationException(
+                        "The provided starting key is invalid".to_owned(),
+                    ));
+                }
             }
-        }
-    }
+            Ok(wire_map_to_item(esk))
+        })
+        .transpose()?;
 
     // Query storage
+    let limit_i64 = input.limit.as_ref().map(|l| {
+        let v: i32 = l.clone().into();
+        v as i64
+    });
     let (raw_items, storage_last_key) = ctx
         .storage
         .query(
             &query_key_info,
             &key_condition,
             &combined_maps,
-            input.scan_index_forward,
-            input.limit,
-            input.exclusive_start_key.as_ref(),
-            input.index_name.as_deref(),
+            input.scan_index_forward.unwrap_or(true),
+            limit_i64,
+            exclusive_start_key_item.as_ref(),
+            input.index_name.as_ref().map(|n| n.as_str()),
         )
         .await
         .map_err(storage_err_to_dynamo)?;
@@ -412,29 +433,22 @@ pub async fn handle_query(
     )?;
 
     let output = QueryOutput {
-        items: result.items,
-        count: result.count,
-        scanned_count: result.scanned_count,
-        last_evaluated_key: result.last_evaluated_key,
+        items: result.items.map(|items| {
+            items.into_iter().map(|i| item_to_wire_map(&i)).collect()
+        }),
+        count: result.count as i32,
+        scanned_count: result.scanned_count as i32,
+        last_evaluated_key: result.last_evaluated_key.map(|k| item_to_wire_map(&k)),
         consumed_capacity: capacity_helpers::read_capacity(
-            input.return_consumed_capacity,
-            &input.table_name,
+            input
+                .return_consumed_capacity
+                .unwrap_or(extenddb_core::types::ReturnConsumedCapacity::None),
+            input.table_name.as_str(),
             rcu,
         ),
     };
 
-    let body = serialize_output(&output)?;
-    #[allow(clippy::cast_sign_loss)] // count is non-negative
-    Ok(DispatchResult {
-        body,
-        metrics: DispatchMetrics {
-            read_capacity_units: rcu,
-            returned_item_count: result.count as u64,
-            returned_bytes: pre_projection_bytes as u64,
-            index_name: input.index_name,
-            ..Default::default()
-        },
-    })
+    Ok(output)
 }
 
 /// Resolve a path's top-level attribute name, handling `#name` references.
@@ -458,7 +472,7 @@ fn resolve_path_attr_name(
 /// Validate that all `#name` references in an expression AST are defined.
 fn validate_name_refs_in_expr(
     expr: &extenddb_core::expression::Expr,
-    names: Option<&HashMap<String, String>>,
+    names: Option<&HashMap<String, AttributeName>>,
     expr_type: &str,
 ) -> Result<(), DynamoDbError> {
     use extenddb_core::expression::Expr;

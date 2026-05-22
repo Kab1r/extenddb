@@ -95,6 +95,7 @@ zeroize = { version = "1.8", features = ["derive"] }
 aws-sdk-dynamodb-server = { path = "../aws-community-server-sdk-rust/crates/servers/dynamodb" }
 aws-sdk-dynamodbstreams-server = { path = "../aws-community-server-sdk-rust/crates/servers/dynamodbstreams" }
 aws-smithy-types = { path = "../aws-community-server-sdk-rust/vendor/smithy-rs/rust-runtime/aws-smithy-types" }
+aws-smithy-http-server = { path = "../aws-community-server-sdk-rust/vendor/smithy-rs/rust-runtime/aws-smithy-http-server" }
 
 # Patch the full smithy-rs runtime to the same fork our generated crates were
 # built against. Without this, transitive resolution duplicates these crates

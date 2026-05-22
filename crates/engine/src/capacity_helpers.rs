@@ -9,6 +9,7 @@
 
 use std::sync::atomic::AtomicU64;
 
+use aws_sdk_dynamodb_server::model::{AttributeName, AttributeValue as WireAv};
 use extenddb_core::types::{
     ConsumedCapacity, Item, ItemCollectionMetrics, KeySchemaElement, ReturnConsumedCapacity,
     ReturnItemCollectionMetrics,
@@ -30,7 +31,7 @@ pub fn read_capacity(
         rcc => {
             CAPACITY_REQUEST_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let indexes = rcc == ReturnConsumedCapacity::Indexes;
-            Some(ConsumedCapacity::read(table_name, cu, indexes))
+            Some(make_consumed_capacity_read(table_name, cu, indexes))
         }
     }
 }
@@ -47,7 +48,7 @@ pub fn write_capacity(
         rcc => {
             CAPACITY_REQUEST_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let indexes = rcc == ReturnConsumedCapacity::Indexes;
-            Some(ConsumedCapacity::write(table_name, cu, indexes))
+            Some(make_consumed_capacity_write(table_name, cu, indexes))
         }
     }
 }
@@ -66,7 +67,7 @@ pub fn batch_read_capacity<'a>(
             let indexes = rcc == ReturnConsumedCapacity::Indexes;
             Some(
                 table_cus
-                    .map(|(t, cu)| ConsumedCapacity::read(t, cu, indexes))
+                    .map(|(t, cu)| make_consumed_capacity_read(t, cu, indexes))
                     .collect(),
             )
         }
@@ -87,11 +88,51 @@ pub fn batch_write_capacity<'a>(
             let indexes = rcc == ReturnConsumedCapacity::Indexes;
             Some(
                 table_cus
-                    .map(|(t, cu)| ConsumedCapacity::write(t, cu, indexes))
+                    .map(|(t, cu)| make_consumed_capacity_write(t, cu, indexes))
                     .collect(),
             )
         }
     }
+}
+
+/// Build a read `ConsumedCapacity` using the builder API.
+fn make_consumed_capacity_read(table_name: &str, cu: f64, include_table: bool) -> ConsumedCapacity {
+    use aws_sdk_dynamodb_server::model::consumed_capacity::Builder;
+    use aws_sdk_dynamodb_server::model::TableArn;
+    let table_arn_opt = TableArn::try_from(table_name.to_owned()).ok();
+    let mut b = Builder::default()
+        .table_name(table_arn_opt)
+        .capacity_units(Some(cu))
+        .read_capacity_units(Some(cu));
+    if include_table {
+        use aws_sdk_dynamodb_server::model::Capacity;
+        b = b.table(Some(
+            Capacity::builder()
+                .read_capacity_units(Some(cu))
+                .build(),
+        ));
+    }
+    b.build()
+}
+
+/// Build a write `ConsumedCapacity` using the builder API.
+fn make_consumed_capacity_write(table_name: &str, cu: f64, include_table: bool) -> ConsumedCapacity {
+    use aws_sdk_dynamodb_server::model::consumed_capacity::Builder;
+    use aws_sdk_dynamodb_server::model::TableArn;
+    let table_arn_opt = TableArn::try_from(table_name.to_owned()).ok();
+    let mut b = Builder::default()
+        .table_name(table_arn_opt)
+        .capacity_units(Some(cu))
+        .write_capacity_units(Some(cu));
+    if include_table {
+        use aws_sdk_dynamodb_server::model::Capacity;
+        b = b.table(Some(
+            Capacity::builder()
+                .write_capacity_units(Some(cu))
+                .build(),
+        ));
+    }
+    b.build()
 }
 
 /// Compute read capacity units for a single item: `ceil(item_size / 4096)`.
@@ -140,6 +181,20 @@ pub fn item_metrics(
     let pk = key_schema
         .iter()
         .find(|ks| ks.key_type == extenddb_core::types::KeyType::Hash)?;
-    let pk_value = item_or_key.get(&pk.attribute_name)?;
-    Some(ItemCollectionMetrics::stub(&pk.attribute_name, pk_value))
+    // `attribute_name` is `KeySchemaAttributeName` (newtype around String).
+    let pk_name = pk.attribute_name.as_str();
+    let pk_value = item_or_key.get(pk_name)?;
+    Some(make_item_collection_metrics(pk_name, pk_value))
+}
+
+/// Build an `ItemCollectionMetrics` using the builder API.
+fn make_item_collection_metrics(pk_name: &str, pk_value: &WireAv) -> ItemCollectionMetrics {
+    use aws_sdk_dynamodb_server::model::item_collection_metrics::Builder;
+    let attr_name = AttributeName::try_from(pk_name.to_owned())
+        .unwrap_or_else(|_| AttributeName::try_from("pk".to_owned()).unwrap());
+    let key_map = std::collections::HashMap::from([(attr_name, pk_value.clone())]);
+    Builder::default()
+        .item_collection_key(Some(key_map))
+        .size_estimate_range_gb(Some(vec![0.0, 1.0]))
+        .build()
 }

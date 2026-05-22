@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 
+use aws_sdk_dynamodb_server::model::AttributeName;
 use extenddb_core::error::DynamoDbError;
 use extenddb_core::expression::{
     Expr, ExpressionMaps, Token, parse_condition_with_depth_limit, tokenize_with_limit,
@@ -29,10 +30,42 @@ pub fn tokenize_expression(
 
 /// Build `ExpressionMaps` from optional request fields.
 ///
+/// `names` maps placeholder (e.g. `"#n1"`) → `AttributeName` (the real name).
+/// `values` maps placeholder (e.g. `":v1"`) → `AttributeValue`.
+///
 /// Pre-parses all numeric placeholder values into `BigDecimal` so that
 /// filter expressions comparing a placeholder against many items parse
 /// the placeholder only once per request.
 pub fn build_expression_maps(
+    names: Option<&HashMap<String, AttributeName>>,
+    values: Option<&HashMap<String, AttributeValue>>,
+) -> ExpressionMaps {
+    ExpressionMaps::new(
+        names
+            .map(|m| {
+                m.iter()
+                    .map(|(k, v)| {
+                        (
+                            k.strip_prefix('#').unwrap_or(k.as_str()).to_owned(),
+                            v.as_str().to_owned(),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        values
+            .map(|m| {
+                m.iter()
+                    .map(|(k, v)| (k.strip_prefix(':').unwrap_or(k).to_owned(), v.clone()))
+                    .collect()
+            })
+            .unwrap_or_default(),
+    )
+}
+
+/// Like `build_expression_maps` but accepts the legacy `HashMap<String, String>`
+/// names map (used in tests and in legacy path desugaring inside `expected.rs`).
+pub fn build_expression_maps_str_names(
     names: Option<&HashMap<String, String>>,
     values: Option<&HashMap<String, AttributeValue>>,
 ) -> ExpressionMaps {
@@ -96,13 +129,18 @@ pub fn parse_optional_filter(
 /// `DynamoDB` rejects requests that specify both. Returns the parsed condition
 /// AST and the expression maps to use for evaluation.
 ///
+/// `names` is `Option<&HashMap<String, AttributeName>>` — the generated wire
+/// type for `ExpressionAttributeNames`.
+/// `expected_names` is `Option<&HashMap<String, String>>` — the internal
+/// desugared names from `Expected` handling.
+///
 /// # Errors
 ///
 /// Returns `ValidationException` if both `ConditionExpression` and `Expected` are set,
 /// or for any parsing/desugaring errors.
 pub fn resolve_condition(
     condition_expression: Option<&str>,
-    names: Option<&HashMap<String, String>>,
+    names: Option<&HashMap<String, AttributeName>>,
     values: Option<&HashMap<String, AttributeValue>>,
     expected: Option<&HashMap<String, ExpectedAttributeValue>>,
     conditional_operator: Option<ConditionalOperator>,
@@ -120,14 +158,14 @@ pub fn resolve_condition(
     }
 
     if let Some(exp) = expected.filter(|m| !m.is_empty()) {
-        let (expr, mut maps) = desugar_expected(exp, conditional_operator.unwrap_or_default())?;
+        let (expr, mut maps) = desugar_expected(exp, conditional_operator.unwrap_or(ConditionalOperator::And))?;
         // Merge request-level ExpressionAttributeNames/Values so UpdateExpression
         // placeholders still resolve when Expected is used for the condition.
         if let Some(n) = names {
             for (k, v) in n {
                 maps.names
-                    .entry(k.strip_prefix('#').unwrap_or(k).to_owned())
-                    .or_insert_with(|| v.clone());
+                    .entry(k.strip_prefix('#').unwrap_or(k.as_str()).to_owned())
+                    .or_insert_with(|| v.as_str().to_owned());
             }
         }
         if let Some(v) = values {

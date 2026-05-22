@@ -155,20 +155,22 @@ pub(crate) async fn handle_request(
     if let Some(ref tn) = table_name {
         if is_read_op || is_write_op {
             if !state.throttle.is_registered(&ctx.account_id, tn) {
-                if let Ok(desc) = ctx
-                    .storage
-                    .describe_table(
-                        &ctx.account_id,
-                        extenddb_core::types::DescribeTableInput {
-                            table_name: tn.clone(),
-                        },
-                    )
-                    .await
-                {
-                    let throughput = table_description_to_throughput(&desc);
-                    state
-                        .throttle
-                        .register_table(&ctx.account_id, tn, throughput);
+                if let Ok(tn_arn) = aws_sdk_dynamodb_server::model::TableArn::try_from(tn.clone()) {
+                    if let Ok(desc) = ctx
+                        .storage
+                        .describe_table(
+                            &ctx.account_id,
+                            extenddb_core::types::DescribeTableInput {
+                                table_name: tn_arn,
+                            },
+                        )
+                        .await
+                    {
+                        let throughput = table_description_to_throughput(&desc);
+                        state
+                            .throttle
+                            .register_table(&ctx.account_id, tn, throughput);
+                    }
                 }
             }
 
@@ -213,7 +215,7 @@ pub(crate) async fn handle_request(
     // --- Dispatch segment ---
     let dispatch_start = std::time::Instant::now();
     let dispatch_result =
-        extenddb_engine::dispatch(&operation, input, &ctx, &state.server_addr).await;
+        extenddb_engine::dispatch(&operation, &body, &ctx, &state.server_addr).await;
     #[allow(clippy::cast_precision_loss)]
     let dispatch_us = dispatch_start.elapsed().as_micros() as f64;
     // P120c: Record storage query metrics for the request's dispatch phase.

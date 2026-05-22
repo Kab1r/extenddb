@@ -17,14 +17,20 @@ pub(crate) fn table_description_to_throughput(
     let is_on_demand = desc
         .billing_mode_summary
         .as_ref()
-        .is_some_and(|bms| bms.billing_mode == extenddb_core::types::BillingMode::PayPerRequest);
+        .is_some_and(|bms| bms.billing_mode == Some(extenddb_core::types::BillingMode::PayPerRequest));
     if is_on_demand {
         extenddb_core::throttle::TableThroughput::on_demand()
     } else {
-        extenddb_core::throttle::TableThroughput::provisioned(
-            desc.provisioned_throughput.read_capacity_units,
-            desc.provisioned_throughput.write_capacity_units,
-        )
+        let (rcu, wcu) = desc
+            .provisioned_throughput
+            .as_ref()
+            .map(|pt| {
+                let r = pt.read_capacity_units.as_ref().map(|v| *v.inner()).unwrap_or(0);
+                let w = pt.write_capacity_units.as_ref().map(|v| *v.inner()).unwrap_or(0);
+                (r, w)
+            })
+            .unwrap_or((0, 0));
+        extenddb_core::throttle::TableThroughput::provisioned(rcu, wcu)
     }
 }
 

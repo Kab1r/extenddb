@@ -120,27 +120,26 @@ fn desugar_one(
     }
 
     // Case 3: ComparisonOperator with AttributeValueList (or Value fallback).
-    // comparison_operator is guaranteed Some here: Case 1 handles exists,
-    // Case 2 handles comparison_operator.is_none().
-    // Real DynamoDB accepts Value as a single-element AttributeValueList when
-    // ComparisonOperator is present. The Java SDK uses this pattern for
-    // Expected conditions on set attributes (REQ-DATA-013).
-    let Some(op_str) = expected.comparison_operator.as_deref() else {
+    // `comparison_operator` is `Option<ComparisonOperator>` (enum), so use `.as_str()`.
+    let Some(op_str) = expected.comparison_operator.as_ref().map(|co| co.as_str()) else {
         return Err(DynamoDbError::ValidationException(
             "One or more parameter values were invalid: Value or ComparisonOperator must be specified"
                 .to_owned(),
         ));
     };
+    // `attribute_value_list` is `Option<Vec<AV>>`.
+    let avl = expected.attribute_value_list.as_deref().unwrap_or(&[]);
     let value_as_list;
-    let vals: &[AttributeValue] = match expected.attribute_value_list.as_deref() {
-        Some(list) if !list.is_empty() => list,
-        _ => match &expected.value {
+    let vals: &[AttributeValue] = if !avl.is_empty() {
+        avl
+    } else {
+        match &expected.value {
             Some(v) => {
                 value_as_list = [v.clone()];
                 &value_as_list
             }
             None => &[],
-        },
+        }
     };
 
     match op_str {
@@ -283,17 +282,18 @@ fn next_placeholder(counter: &mut u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aws_sdk_dynamodb_server::model::ComparisonOperator;
     use extenddb_core::types::ConditionalOperator;
 
     fn make_expected(
         value: Option<AttributeValue>,
-        comparison_operator: Option<&str>,
+        comparison_operator: Option<ComparisonOperator>,
         attribute_value_list: Option<Vec<AttributeValue>>,
     ) -> ExpectedAttributeValue {
         ExpectedAttributeValue {
             value,
             exists: None,
-            comparison_operator: comparison_operator.map(String::from),
+            comparison_operator,
             attribute_value_list,
         }
     }
@@ -307,7 +307,7 @@ mod tests {
             "attr".to_owned(),
             make_expected(
                 Some(AttributeValue::S("hello".to_owned())),
-                Some("EQ"),
+                Some(ComparisonOperator::Eq),
                 None,
             ),
         );
@@ -326,7 +326,7 @@ mod tests {
             "attr".to_owned(),
             make_expected(
                 None,
-                Some("EQ"),
+                Some(ComparisonOperator::Eq),
                 Some(vec![AttributeValue::S("hello".to_owned())]),
             ),
         );
@@ -338,7 +338,10 @@ mod tests {
     fn eq_with_no_value_and_no_list_fails() {
         // ComparisonOperator=EQ with neither Value nor AttributeValueList.
         let mut expected = HashMap::new();
-        expected.insert("attr".to_owned(), make_expected(None, Some("EQ"), None));
+        expected.insert(
+            "attr".to_owned(),
+            make_expected(None, Some(ComparisonOperator::Eq), None),
+        );
         let result = desugar_expected(&expected, ConditionalOperator::And);
         assert!(result.is_err());
     }

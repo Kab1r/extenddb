@@ -14,7 +14,6 @@ use extenddb_core::types::{
 };
 use extenddb_storage::TransactWriteOp;
 use hmac::{Hmac, Mac};
-use serde_json::Value;
 use sha2::Sha256;
 
 use crate::capacity_helpers;
@@ -107,10 +106,12 @@ impl PreparedOp {
             | Self::Update { key_info, key, .. }
             | Self::ConditionCheck { key_info, key, .. } => (&key_info.table_name, (*key).clone()),
         };
-        // Item (BTreeMap<String, AttributeValue>) is always serializable.
+        // Convert Item to serde_json::Value then serialize for a deterministic
+        // JSON representation. item_to_json is infallible; to_string on Value
+        // is also infallible.
         format!(
             "{table}:{}",
-            serde_json::to_string(&key).unwrap_or_default()
+            serde_json::to_string(&extenddb_core::types::item_to_json(&key)).unwrap_or_default()
         )
     }
 
@@ -140,7 +141,7 @@ impl PreparedOp {
                 item,
                 condition: condition.as_ref(),
                 maps,
-                return_values_on_ccf: *return_values_on_ccf,
+                return_values_on_ccf: return_values_on_ccf.clone(),
                 stream: stream.clone(),
             },
             Self::Delete {
@@ -155,7 +156,7 @@ impl PreparedOp {
                 key,
                 condition: condition.as_ref(),
                 maps,
-                return_values_on_ccf: *return_values_on_ccf,
+                return_values_on_ccf: return_values_on_ccf.clone(),
                 stream: stream.clone(),
             },
             Self::Update {
@@ -172,7 +173,7 @@ impl PreparedOp {
                 actions,
                 condition: condition.as_ref(),
                 maps,
-                return_values_on_ccf: *return_values_on_ccf,
+                return_values_on_ccf: return_values_on_ccf.clone(),
                 stream: stream.clone(),
             },
             Self::ConditionCheck {
@@ -186,7 +187,7 @@ impl PreparedOp {
                 key,
                 condition,
                 maps,
-                return_values_on_ccf: *return_values_on_ccf,
+                return_values_on_ccf: return_values_on_ccf.clone(),
             },
         }
     }
@@ -251,22 +252,21 @@ pub(crate) fn validate_client_request_token(token: &str) -> Result<(), DynamoDbE
 
 /// Compute a collision-resistant fingerprint of the transaction operations.
 ///
-/// Uses HMAC-SHA256 keyed by the client request token over the JSON-serialized
-/// `TransactItems` array. The keyed hash prevents an attacker from crafting a
+/// Uses HMAC-SHA256 keyed by the client request token over a JSON representation
+/// of the transact items. The keyed hash prevents an attacker from crafting a
 /// different request body that produces the same fingerprint for a given token.
 /// The result is truncated to 16 hex chars (64 bits) for storage efficiency
 /// while remaining collision-resistant for the idempotency use case.
-pub(crate) fn compute_fingerprint(body: &Value, token: &str) -> String {
-    let items = body.get("TransactItems").unwrap_or(&Value::Null);
-    // serde_json::to_string on a Value is infallible — all Value variants
-    // are representable as JSON. Using unwrap_or_default as a defensive fallback.
-    let json = serde_json::to_string(items).unwrap_or_default();
+///
+/// `items_repr` should be the JSON string of the `TransactItems` array, built
+/// by the caller from the typed input (e.g. via `canonical_target()` strings).
+pub(crate) fn compute_fingerprint(items_repr: &str, token: &str) -> String {
     // HMAC-SHA256 accepts any key length — new_from_slice cannot fail.
     // `InvalidLength` is impossible for HMAC per RFC 2104 (oversized keys are hashed).
     #[allow(clippy::expect_used)]
     let mut mac =
         Hmac::<Sha256>::new_from_slice(token.as_bytes()).expect("HMAC accepts any key length");
-    mac.update(json.as_bytes());
+    mac.update(items_repr.as_bytes());
     let result = mac.finalize().into_bytes();
     hex::encode(&result[..8])
 }
@@ -291,11 +291,11 @@ pub(crate) fn validate_no_key_updates(
                 name.as_str()
             };
             for ks in &key_info.key_schema {
-                if ks.attribute_name == resolved {
+                if ks.attribute_name.as_str() == resolved {
                     return Err(DynamoDbError::ValidationException(format!(
                         "One or more parameter values were invalid: Cannot update attribute {}. \
                          This attribute is part of the key",
-                        ks.attribute_name
+                        ks.attribute_name.as_str()
                     )));
                 }
             }
@@ -334,28 +334,28 @@ mod tests {
 
     #[test]
     fn fingerprint_deterministic() {
-        let body: Value = serde_json::json!({"TransactItems": [{"Put": {"TableName": "t"}}]});
-        let a = compute_fingerprint(&body, "tok-1");
-        let b = compute_fingerprint(&body, "tok-1");
+        let repr = r#"[{"Put":{"TableName":"t"}}]"#;
+        let a = compute_fingerprint(repr, "tok-1");
+        let b = compute_fingerprint(repr, "tok-1");
         assert_eq!(a, b);
     }
 
     #[test]
     fn fingerprint_differs_for_different_ops() {
-        let a: Value = serde_json::json!({"TransactItems": [{"Put": {"TableName": "t1"}}]});
-        let b: Value = serde_json::json!({"TransactItems": [{"Put": {"TableName": "t2"}}]});
+        let a = r#"[{"Put":{"TableName":"t1"}}]"#;
+        let b = r#"[{"Put":{"TableName":"t2"}}]"#;
         assert_ne!(
-            compute_fingerprint(&a, "tok-1"),
-            compute_fingerprint(&b, "tok-1")
+            compute_fingerprint(a, "tok-1"),
+            compute_fingerprint(b, "tok-1")
         );
     }
 
     #[test]
     fn fingerprint_differs_for_different_tokens() {
-        let body: Value = serde_json::json!({"TransactItems": [{"Put": {"TableName": "t"}}]});
+        let repr = r#"[{"Put":{"TableName":"t"}}]"#;
         assert_ne!(
-            compute_fingerprint(&body, "tok-1"),
-            compute_fingerprint(&body, "tok-2")
+            compute_fingerprint(repr, "tok-1"),
+            compute_fingerprint(repr, "tok-2")
         );
     }
 }

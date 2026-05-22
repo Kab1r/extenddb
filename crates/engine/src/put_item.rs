@@ -5,18 +5,20 @@
 //!
 //! REQ-DATA-001: `PutItem` with `ReturnValues` (`NONE`, `ALL_OLD`).
 
-use serde_json::Value;
+use std::collections::HashMap;
 
 use extenddb_core::error::DynamoDbError;
-use extenddb_core::types::{PutItemInput, PutItemOutput, ReturnValues, item_size_bytes};
+use extenddb_core::types::{
+    PutItemInput, PutItemOutput, ReturnConsumedCapacity, ReturnItemCollectionMetrics,
+    ReturnValues, ReturnValuesOnConditionCheckFailure, item_size_bytes,
+};
+use extenddb_core::validation::{item_to_wire_map, wire_map_to_item};
 
 use crate::OperationContext;
 use crate::capacity_helpers;
 use crate::create_table::{storage_err_to_dynamo, storage_err_to_dynamo_with_ccf};
 use crate::expression_helpers::resolve_condition;
-use crate::serialize_output;
 use crate::stream_capture;
-use crate::{DispatchMetrics, DispatchResult};
 
 /// Handle a `PutItem` request.
 ///
@@ -26,55 +28,9 @@ use crate::{DispatchMetrics, DispatchResult};
 ///
 /// Returns `DynamoDbError` for validation failures, missing tables, or storage errors.
 pub async fn handle_put_item(
-    body: Value,
+    input: PutItemInput,
     ctx: &OperationContext,
-) -> Result<DispatchResult, DynamoDbError> {
-    // Validate table name from raw body first (takes priority over enum errors)
-    if let Some(table_name) = body.get("TableName").and_then(|v| v.as_str()) {
-        extenddb_core::validation::validate_table_name(table_name, &ctx.limits)?;
-    } else if body.get("TableName").is_some_and(|v| v.is_string()) {
-        // empty string — caught by validate_table_name above
-    } else if body.get("TableName").is_none() || body.get("TableName").is_some_and(|v| v.is_null())
-    {
-        return Err(DynamoDbError::ValidationException(
-            "1 validation error detected: Value null at 'tableName' failed to satisfy constraint: Member must not be null".to_owned()
-        ));
-    }
-
-    // Pre-validate enum fields (report all invalid enums together)
-    crate::validate_enum_fields(
-        &body,
-        &[
-            ("ReturnValues", "returnValues", &["NONE", "ALL_OLD"]),
-            (
-                "ReturnConsumedCapacity",
-                "returnConsumedCapacity",
-                &["INDEXES", "TOTAL", "NONE"],
-            ),
-            (
-                "ReturnItemCollectionMetrics",
-                "returnItemCollectionMetrics",
-                &["SIZE", "NONE"],
-            ),
-        ],
-    )?;
-
-    let input: PutItemInput = serde_json::from_value(body).map_err(|e| {
-        let msg = e.to_string();
-        if msg.contains("parameter values were invalid")
-            || msg.contains("may not be empty")
-            || msg.contains("contains duplicates")
-            || msg.contains("Null attribute value")
-            || msg.contains("validation error detected")
-        {
-            DynamoDbError::ValidationException(msg)
-        } else {
-            DynamoDbError::SerializationException(format!(
-                "Start of structure or map found where not expected: {e}"
-            ))
-        }
-    })?;
-
+) -> Result<PutItemOutput, DynamoDbError> {
     // Reject EAV/EAN without an expression
     let has_expression = input
         .condition_expression
@@ -101,10 +57,8 @@ pub async fn handle_put_item(
         ));
     }
 
-    extenddb_core::validation::validate_table_name(&input.table_name, &ctx.limits)?;
-
     let key_info = ctx
-        .table_key_info(&input.table_name)
+        .table_key_info(input.table_name.as_str())
         .await
         .map_err(storage_err_to_dynamo)?;
 
@@ -115,11 +69,19 @@ pub async fn handle_put_item(
         &key_info.attribute_definitions,
     )?;
 
+    // Convert legacy Expected map from AttributeName keys to String keys.
+    let expected_as_str: Option<HashMap<String, extenddb_core::types::ExpectedAttributeValue>> =
+        input.expected.as_ref().map(|m| {
+            m.iter()
+                .map(|(k, v)| (k.as_str().to_owned(), v.clone()))
+                .collect()
+        });
+
     let (condition, maps) = resolve_condition(
         input.condition_expression.as_deref(),
         input.expression_attribute_names.as_ref(),
         input.expression_attribute_values.as_ref(),
-        input.expected.as_ref(),
+        expected_as_str.as_ref(),
         input.conditional_operator,
         &ctx.limits,
     )?;
@@ -136,23 +98,27 @@ pub async fn handle_put_item(
         )?;
     }
 
-    let return_old = input.return_values == ReturnValues::AllOld;
+    let return_old = matches!(input.return_values, Some(ref rv) if rv == &ReturnValues::AllOld);
+
+    // Convert wire item to internal Item for storage.
+    let item_internal = wire_map_to_item(&input.item);
 
     // Capacity metering: full item size, rounded up to 1 KB.
-    let item_bytes = item_size_bytes(&input.item);
+    let item_bytes = item_size_bytes(&item_internal);
     let wcu = capacity_helpers::write_capacity_units(item_bytes);
 
     // Extract item collection metrics before item is moved into storage.
     let icm = capacity_helpers::item_metrics(
-        input.return_item_collection_metrics,
+        input
+            .return_item_collection_metrics
+            .unwrap_or(ReturnItemCollectionMetrics::None),
         &key_info.key_schema,
-        &input.item,
+        &item_internal,
         key_info.has_lsi,
     );
 
     // Check if streams are enabled (need old item for stream record).
     let view_type = stream_capture::stream_view_type(&key_info);
-
     let stream = view_type.map(|vt| extenddb_storage::StreamCapture {
         view_type: vt,
         user_identity: None,
@@ -166,7 +132,7 @@ pub async fn handle_put_item(
         .storage
         .put_item(
             &key_info,
-            input.item,
+            item_internal,
             return_old || need_old_for_stream,
             condition.as_ref(),
             &maps,
@@ -174,26 +140,30 @@ pub async fn handle_put_item(
         )
         .await
         .map_err(|e| {
-            storage_err_to_dynamo_with_ccf(e, input.return_values_on_condition_check_failure)
+            storage_err_to_dynamo_with_ccf(
+                e,
+                input
+                    .return_values_on_condition_check_failure
+                    .unwrap_or(ReturnValuesOnConditionCheckFailure::None),
+            )
         })?;
 
     // Stream records are now captured atomically within the storage transaction.
 
     let output = PutItemOutput {
-        attributes: if return_old { old_item } else { None },
+        attributes: if return_old {
+            old_item.map(|i| item_to_wire_map(&i))
+        } else {
+            None
+        },
         consumed_capacity: capacity_helpers::write_capacity(
-            input.return_consumed_capacity,
-            &input.table_name,
+            input
+                .return_consumed_capacity
+                .unwrap_or(ReturnConsumedCapacity::None),
+            input.table_name.as_str(),
             wcu,
         ),
         item_collection_metrics: icm,
     };
-    let body = serialize_output(&output)?;
-    Ok(DispatchResult {
-        body,
-        metrics: DispatchMetrics {
-            write_capacity_units: wcu,
-            ..Default::default()
-        },
-    })
+    Ok(output)
 }

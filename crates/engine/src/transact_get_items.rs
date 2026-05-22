@@ -3,23 +3,20 @@
 
 //! `TransactGetItems` operation handler.
 
-use std::collections::HashSet;
-
-use serde_json::Value;
-
+use aws_sdk_dynamodb_server::model::ItemResponseList;
 use extenddb_core::error::DynamoDbError;
 use extenddb_core::expression::{apply_projection, parse_projection, tokenize_for};
 use extenddb_core::types::{
-    ItemResponse, TransactGetItemsInput, TransactGetItemsOutput, item_size_bytes,
+    ItemResponse, ReturnConsumedCapacity, TransactGetItemsInput, TransactGetItemsOutput,
+    item_size_bytes,
 };
+use extenddb_core::validation::{item_to_wire_map, wire_map_to_item};
 use extenddb_storage::TransactGetOp;
 
 use crate::OperationContext;
 use crate::capacity_helpers;
 use crate::create_table::storage_err_to_dynamo;
 use crate::expression_helpers::build_expression_maps;
-use crate::serialize_output;
-use crate::{DispatchMetrics, DispatchResult};
 
 /// Maximum number of items in a single `TransactGetItems` request.
 const MAX_TRANSACT_GET_ITEMS: usize = 100;
@@ -33,23 +30,21 @@ const MAX_TRANSACT_GET_ITEMS: usize = 100;
 ///
 /// Returns `DynamoDbError` for validation failures, missing tables, or storage errors.
 pub async fn handle_transact_get_items(
-    body: Value,
+    input: TransactGetItemsInput,
     ctx: &OperationContext,
-) -> Result<DispatchResult, DynamoDbError> {
-    let input: TransactGetItemsInput =
-        serde_json::from_value(body).map_err(crate::deserialize_error)?;
-
-    if input.transact_items.is_empty() {
+) -> Result<TransactGetItemsOutput, DynamoDbError> {
+    if input.transact_items.inner().is_empty() {
         return Err(DynamoDbError::ValidationException(
             "1 validation error detected: Value '[]' at 'transactItems' failed to satisfy constraint: Member must have length greater than or equal to 1".to_owned(),
         ));
     }
 
-    if input.transact_items.len() > MAX_TRANSACT_GET_ITEMS {
+    if input.transact_items.inner().len() > MAX_TRANSACT_GET_ITEMS {
         return Err(DynamoDbError::ValidationException(format!(
             "1 validation error detected: Value '[{}]' at 'transactItems' failed to satisfy constraint: Member must have length less than or equal to 100",
             input
                 .transact_items
+                .inner()
                 .iter()
                 .map(|_| "TransactGetItem")
                 .collect::<Vec<_>>()
@@ -57,11 +52,18 @@ pub async fn handle_transact_get_items(
         )));
     }
 
-    // Resolve table key info for each item
-    let mut seen_keys: HashSet<Vec<u8>> = HashSet::with_capacity(input.transact_items.len());
-    for tgi in &input.transact_items {
-        let dedup_key =
-            serde_json::to_vec(&(&tgi.get.table_name, &tgi.get.key)).unwrap_or_default();
+    // Dedup check: no two operations on the same (table, key) pair.
+    let mut seen_keys: std::collections::HashSet<String> =
+        std::collections::HashSet::with_capacity(input.transact_items.inner().len());
+    for tgi in input.transact_items.inner() {
+        let dedup_key = format!(
+            "{}|{:?}",
+            tgi.get.table_name.as_str(),
+            tgi.get.key
+                .iter()
+                .map(|(k, v)| format!("{}: {:?}", k.as_str(), v))
+                .collect::<Vec<_>>()
+        );
         if !seen_keys.insert(dedup_key) {
             return Err(DynamoDbError::ValidationException(
                 "Transaction request cannot include multiple operations on one item".to_owned(),
@@ -69,27 +71,31 @@ pub async fn handle_transact_get_items(
         }
     }
 
-    let mut key_infos = Vec::with_capacity(input.transact_items.len());
-    for tgi in &input.transact_items {
+    let mut key_infos = Vec::with_capacity(input.transact_items.inner().len());
+    for tgi in input.transact_items.inner() {
         let key_info = ctx
             .storage
-            .table_key_info(&ctx.account_id, &tgi.get.table_name)
+            .table_key_info(&ctx.account_id, tgi.get.table_name.as_str())
             .await
             .map_err(storage_err_to_dynamo)?;
-        // Key type validation is deferred to the storage layer so that
-        // mismatches produce TransactionCanceledException with ValidationError
-        // cancellation reasons, matching real DynamoDB behavior.
         key_infos.push(key_info);
     }
 
-    // Build storage operations
-    let ops: Vec<TransactGetOp<'_>> = input
+    // Convert wire keys to internal Items for storage.
+    let key_items: Vec<extenddb_core::types::Item> = input
         .transact_items
+        .inner()
+        .iter()
+        .map(|tgi| wire_map_to_item(&tgi.get.key))
+        .collect();
+
+    // Build storage operations
+    let ops: Vec<TransactGetOp<'_>> = key_items
         .iter()
         .zip(key_infos.iter())
-        .map(|(tgi, ki)| TransactGetOp {
+        .map(|(key, ki)| TransactGetOp {
             key_info: ki,
-            key: &tgi.get.key,
+            key,
         })
         .collect();
 
@@ -103,27 +109,21 @@ pub async fn handle_transact_get_items(
     // TransactGetItems is always strongly consistent.
     let mut per_table_rcu: std::collections::HashMap<String, f64> =
         std::collections::HashMap::new();
-    let rcu: f64 = items
+    let _rcu: f64 = items
         .iter()
-        .zip(input.transact_items.iter())
-        .filter_map(|(opt, tgi)| opt.as_ref().map(|item| (item, &tgi.get.table_name)))
+        .zip(input.transact_items.inner().iter())
+        .filter_map(|(opt, tgi)| opt.as_ref().map(|item| (item, tgi.get.table_name.as_str())))
         .map(|(item, table_name)| {
             let item_rcu = capacity_helpers::read_capacity_units(item_size_bytes(item), true);
-            *per_table_rcu.entry(table_name.clone()).or_default() += item_rcu;
+            *per_table_rcu.entry(table_name.to_owned()).or_default() += item_rcu;
             item_rcu
         })
         .sum();
-    let total_pre_proj_bytes: usize = items
-        .iter()
-        .filter_map(|opt| opt.as_ref())
-        .map(item_size_bytes)
-        .sum();
-    let returned_count = items.iter().filter(|opt| opt.is_some()).count() as u64;
 
-    // Apply per-item projection
-    let responses: Vec<ItemResponse> = items
+    // Apply per-item projection and convert results back to wire format.
+    let responses_vec: Vec<ItemResponse> = items
         .into_iter()
-        .zip(input.transact_items.iter())
+        .zip(input.transact_items.inner().iter())
         .map(|(opt, tgi)| {
             let maps = build_expression_maps(tgi.get.expression_attribute_names.as_ref(), None);
             if let Some(ref proj_str) = tgi.get.projection_expression {
@@ -153,7 +153,8 @@ pub async fn handle_transact_get_items(
                 )?;
                 let item = opt
                     .map(|item| apply_projection(&item, &projection, &maps))
-                    .transpose()?;
+                    .transpose()?
+                    .map(|i| item_to_wire_map(&i));
                 Ok(ItemResponse { item })
             } else {
                 extenddb_core::expression::validate_unused_attributes(
@@ -164,28 +165,26 @@ pub async fn handle_transact_get_items(
                     &std::collections::HashSet::new(),
                     &std::collections::HashSet::new(),
                 )?;
-                Ok(ItemResponse { item: opt })
+                Ok(ItemResponse {
+                    item: opt.as_ref().map(|i| item_to_wire_map(i)),
+                })
             }
         })
         .collect::<Result<Vec<_>, DynamoDbError>>()?;
 
+    let responses = ItemResponseList::try_from(responses_vec)
+        .map_err(|_| DynamoDbError::InternalServerError("Internal server error".to_owned()))?;
+
     let consumed_capacity = capacity_helpers::batch_read_capacity(
-        input.return_consumed_capacity,
+        input
+            .return_consumed_capacity
+            .unwrap_or(ReturnConsumedCapacity::None),
         per_table_rcu.iter().map(|(t, cu)| (t.as_str(), *cu)),
     );
 
     let output = TransactGetItemsOutput {
-        responses,
+        responses: Some(responses),
         consumed_capacity,
     };
-    let body = serialize_output(&output)?;
-    Ok(DispatchResult {
-        body,
-        metrics: DispatchMetrics {
-            read_capacity_units: rcu,
-            returned_item_count: returned_count,
-            returned_bytes: total_pre_proj_bytes as u64,
-            ..Default::default()
-        },
-    })
+    Ok(output)
 }

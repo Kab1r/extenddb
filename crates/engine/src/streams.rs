@@ -3,17 +3,15 @@
 
 //! DynamoDB Streams operation handlers.
 
-use extenddb_core::error::DynamoDbError;
 use extenddb_core::types::{
     DescribeStreamInput, DescribeStreamOutput, GetRecordsInput, GetRecordsOutput,
     GetShardIteratorInput, GetShardIteratorOutput, ListStreamsInput, ListStreamsOutput,
     ShardIteratorType,
 };
+use extenddb_core::error::DynamoDbError;
 use extenddb_storage::error::StorageError;
-use serde_json::Value;
 
 use crate::OperationContext;
-use crate::serialize_output;
 
 /// Handle `DescribeStream`.
 ///
@@ -22,22 +20,18 @@ use crate::serialize_output;
 /// Returns [`DynamoDbError::ResourceNotFoundException`] if the stream does not exist.
 /// Returns [`DynamoDbError::ValidationException`] on invalid input.
 pub async fn handle_describe_stream(
-    body: Value,
+    input: DescribeStreamInput,
     ctx: &OperationContext,
-) -> Result<Value, DynamoDbError> {
-    let input: DescribeStreamInput = serde_json::from_value(body)
-        .map_err(|e| DynamoDbError::SerializationException(e.to_string()))?;
-
+) -> Result<DescribeStreamOutput, DynamoDbError> {
     let desc = ctx
         .storage
         .describe_stream(&ctx.account_id, &input)
         .await
         .map_err(storage_to_dynamo)?;
 
-    let output = DescribeStreamOutput {
-        stream_description: desc,
-    };
-    serialize_output(&output)
+    Ok(DescribeStreamOutput {
+        stream_description: Some(desc),
+    })
 }
 
 /// Handle `ListStreams`.
@@ -46,29 +40,34 @@ pub async fn handle_describe_stream(
 ///
 /// Returns [`DynamoDbError::ValidationException`] on invalid input.
 pub async fn handle_list_streams(
-    body: Value,
+    input: ListStreamsInput,
     ctx: &OperationContext,
-) -> Result<Value, DynamoDbError> {
-    let input: ListStreamsInput = serde_json::from_value(body)
-        .map_err(|e| DynamoDbError::SerializationException(e.to_string()))?;
-
-    let limit = input.limit.unwrap_or(100).min(100);
+) -> Result<ListStreamsOutput, DynamoDbError> {
+    let limit = input
+        .limit
+        .as_ref()
+        .map(|l| i64::from(i32::from(l.clone())))
+        .unwrap_or(100)
+        .min(100);
+    let table_name = input.table_name.as_ref().map(|t| t.as_str());
+    let exclusive_start = input
+        .exclusive_start_stream_arn
+        .as_ref()
+        .map(|a| a.as_str());
     let (streams, last_arn) = ctx
         .storage
-        .list_streams(
-            &ctx.account_id,
-            input.table_name.as_deref(),
-            limit,
-            input.exclusive_start_stream_arn.as_deref(),
-        )
+        .list_streams(&ctx.account_id, table_name, limit, exclusive_start)
         .await
         .map_err(storage_to_dynamo)?;
 
-    let output = ListStreamsOutput {
-        streams,
-        last_evaluated_stream_arn: last_arn,
-    };
-    serialize_output(&output)
+    let last_evaluated_stream_arn = last_arn.and_then(|s| {
+        aws_sdk_dynamodbstreams_server::model::StreamArn::try_from(s).ok()
+    });
+
+    Ok(ListStreamsOutput {
+        streams: Some(streams),
+        last_evaluated_stream_arn,
+    })
 }
 
 /// Handle `GetShardIterator`.
@@ -80,15 +79,16 @@ pub async fn handle_list_streams(
 /// Returns [`DynamoDbError::ResourceNotFoundException`] if the stream/shard does not exist.
 /// Returns [`DynamoDbError::ValidationException`] on invalid input.
 pub async fn handle_get_shard_iterator(
-    body: Value,
+    input: GetShardIteratorInput,
     ctx: &OperationContext,
-) -> Result<Value, DynamoDbError> {
-    let input: GetShardIteratorInput = serde_json::from_value(body)
-        .map_err(|e| DynamoDbError::SerializationException(e.to_string()))?;
-
+) -> Result<GetShardIteratorOutput, DynamoDbError> {
     // Validate the stream and shard exist before issuing an iterator.
     ctx.storage
-        .validate_shard(&ctx.account_id, &input.stream_arn, &input.shard_id)
+        .validate_shard(
+            &ctx.account_id,
+            input.stream_arn.as_str(),
+            input.shard_id.as_str(),
+        )
         .await
         .map_err(storage_to_dynamo)?;
 
@@ -98,7 +98,7 @@ pub async fn handle_get_shard_iterator(
             // Resolve to the current max sequence number so only records
             // written after this point are returned by GetRecords.
             ctx.storage
-                .latest_sequence_number(&input.shard_id)
+                .latest_sequence_number(input.shard_id.as_str())
                 .await
                 .map_err(storage_to_dynamo)?
                 .unwrap_or_default()
@@ -106,12 +106,12 @@ pub async fn handle_get_shard_iterator(
         ShardIteratorType::AtSequenceNumber => {
             // Convert to AFTER_SEQUENCE_NUMBER by subtracting 1, so the
             // exclusive "after" semantics produce inclusive "at" behavior.
-            let raw = input.sequence_number.clone().ok_or_else(|| {
+            let raw = input.sequence_number.as_ref().ok_or_else(|| {
                 DynamoDbError::ValidationException(
                     "SequenceNumber is required for AT_SEQUENCE_NUMBER iterator type".to_owned(),
                 )
             })?;
-            let n = raw.parse::<u64>().map_err(|_| {
+            let n = raw.as_str().parse::<u64>().map_err(|_| {
                 DynamoDbError::ValidationException("Invalid SequenceNumber".to_owned())
             })?;
             // n == 0: sequence 0 is the first possible record, so "at 0"
@@ -123,11 +123,17 @@ pub async fn handle_get_shard_iterator(
             }
         }
         ShardIteratorType::AfterSequenceNumber => {
-            input.sequence_number.clone().ok_or_else(|| {
-                DynamoDbError::ValidationException(
-                    "SequenceNumber is required for AFTER_SEQUENCE_NUMBER iterator type".to_owned(),
-                )
-            })?
+            input
+                .sequence_number
+                .as_ref()
+                .ok_or_else(|| {
+                    DynamoDbError::ValidationException(
+                        "SequenceNumber is required for AFTER_SEQUENCE_NUMBER iterator type"
+                            .to_owned(),
+                    )
+                })?
+                .as_str()
+                .to_owned()
         }
     };
 
@@ -144,13 +150,18 @@ pub async fn handle_get_shard_iterator(
         .unwrap_or_default()
         .as_secs();
 
-    let token = format!("{}|{}|{}|{}", input.shard_id, type_str, seq, created_at);
+    let shard_id_str = input.shard_id.as_str();
+    let token = format!("{shard_id_str}|{type_str}|{seq}|{created_at}");
     let encoded = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, token);
 
-    let output = GetShardIteratorOutput {
-        shard_iterator: Some(encoded),
-    };
-    serialize_output(&output)
+    let shard_iterator = aws_sdk_dynamodbstreams_server::model::ShardIterator::try_from(encoded)
+        .map_err(|_| {
+            DynamoDbError::InternalServerError("Failed to construct shard iterator".to_owned())
+        })?;
+
+    Ok(GetShardIteratorOutput {
+        shard_iterator: Some(shard_iterator),
+    })
 }
 
 /// Shard iterator expiration: 15 minutes (900 seconds), matching real DynamoDB.
@@ -167,15 +178,12 @@ const SHARD_ITERATOR_EXPIRY_SECS: u64 = 900;
 /// than 15 minutes.
 /// Returns [`DynamoDbError::ValidationException`] on invalid iterator.
 pub async fn handle_get_records(
-    body: Value,
+    input: GetRecordsInput,
     ctx: &OperationContext,
-) -> Result<Value, DynamoDbError> {
-    let input: GetRecordsInput = serde_json::from_value(body)
-        .map_err(|e| DynamoDbError::SerializationException(e.to_string()))?;
-
+) -> Result<GetRecordsOutput, DynamoDbError> {
     let decoded = base64::Engine::decode(
         &base64::engine::general_purpose::STANDARD,
-        &input.shard_iterator,
+        input.shard_iterator.as_str(),
     )
     .map_err(|_| DynamoDbError::ValidationException("Invalid shard iterator".to_owned()))?;
     let token = String::from_utf8(decoded).map_err(|_| {
@@ -215,7 +223,12 @@ pub async fn handle_get_records(
         }
     }
 
-    let limit = input.limit.unwrap_or(1000).min(1000);
+    let limit = input
+        .limit
+        .as_ref()
+        .map(|l| i64::from(i32::from(l.clone())))
+        .unwrap_or(1000)
+        .min(1000);
 
     // All iterator types are now resolved to AFTER_SEQUENCE_NUMBER at
     // GetShardIterator time. Empty seq means "read from beginning".
@@ -240,17 +253,15 @@ pub async fn handle_get_records(
             .unwrap_or_default()
             .as_secs();
         let next_token = format!("{shard_id}|AFTER_SEQUENCE_NUMBER|{next_seq}|{now}");
-        Some(base64::Engine::encode(
-            &base64::engine::general_purpose::STANDARD,
-            next_token,
-        ))
+        let encoded =
+            base64::Engine::encode(&base64::engine::general_purpose::STANDARD, next_token);
+        aws_sdk_dynamodbstreams_server::model::ShardIterator::try_from(encoded).ok()
     };
 
-    let output = GetRecordsOutput {
-        records,
+    Ok(GetRecordsOutput {
+        records: Some(records),
         next_shard_iterator: next_iterator,
-    };
-    serialize_output(&output)
+    })
 }
 
 fn storage_to_dynamo(e: StorageError) -> DynamoDbError {

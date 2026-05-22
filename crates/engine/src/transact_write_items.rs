@@ -5,24 +5,25 @@
 
 use std::collections::{HashMap, HashSet};
 
-use serde_json::Value;
+use aws_sdk_dynamodb_server::model::TableArn;
+use extenddb_core::error::DynamoDbError;
+use extenddb_core::expression::parse_update;
+use extenddb_core::types::{
+    ReturnConsumedCapacity, ReturnItemCollectionMetrics, ReturnValuesOnConditionCheckFailure,
+    TransactWriteItem, TransactWriteItemsInput, TransactWriteItemsOutput,
+};
+use extenddb_core::validation::{
+    validate_attribute_name_sizes, validate_item_size, validate_key_sizes, wire_map_to_item,
+};
 
 use crate::OperationContext;
 use crate::capacity_helpers;
 use crate::create_table::storage_err_to_dynamo;
 use crate::expression_helpers::build_expression_maps;
-use crate::serialize_output;
 use crate::stream_capture;
 use crate::transact_write_helpers::{
     PreparedOp, compute_fingerprint, parse_optional_condition, validate_client_request_token,
     validate_no_key_updates,
-};
-use crate::{DispatchMetrics, DispatchResult};
-use extenddb_core::error::DynamoDbError;
-use extenddb_core::expression::parse_update;
-use extenddb_core::types::{TransactWriteItem, TransactWriteItemsInput, TransactWriteItemsOutput};
-use extenddb_core::validation::{
-    validate_attribute_name_sizes, validate_item_size, validate_key_sizes,
 };
 
 /// Maximum number of items in a single `TransactWriteItems` request.
@@ -39,29 +40,19 @@ const MAX_TRANSACT_WRITE_ITEMS: usize = 100;
 /// Returns `ValidationException` for input validation failures.
 /// Returns `IdempotentParameterMismatchException` for token conflicts.
 pub async fn handle_transact_write_items(
-    body: Value,
+    input: TransactWriteItemsInput,
     ctx: &OperationContext,
-) -> Result<DispatchResult, DynamoDbError> {
-    let input: TransactWriteItemsInput =
-        serde_json::from_value(body.clone()).map_err(crate::deserialize_error)?;
-
-    // Compute fingerprint keyed by the client request token for collision
-    // resistance. Must happen after parsing so the token is available.
-    let fingerprint = input
-        .client_request_token
-        .as_deref()
-        .map(|t| compute_fingerprint(&body, t))
-        .unwrap_or_default();
-
-    if input.transact_items.is_empty() {
+) -> Result<TransactWriteItemsOutput, DynamoDbError> {
+    if input.transact_items.inner().is_empty() {
         return Err(DynamoDbError::ValidationException(
             "1 validation error detected: Value '[]' at 'transactItems' failed to satisfy constraint: Member must have length greater than or equal to 1".to_owned(),
         ));
     }
 
-    if input.transact_items.len() > MAX_TRANSACT_WRITE_ITEMS {
+    if input.transact_items.inner().len() > MAX_TRANSACT_WRITE_ITEMS {
         let items_repr = input
             .transact_items
+            .inner()
             .iter()
             .map(|_| "TransactWriteItem")
             .collect::<Vec<_>>()
@@ -72,7 +63,7 @@ pub async fn handle_transact_write_items(
     }
 
     // Validate each item has exactly one operation
-    for (i, twi) in input.transact_items.iter().enumerate() {
+    for (i, twi) in input.transact_items.inner().iter().enumerate() {
         let count = [
             twi.condition_check.is_some(),
             twi.put.is_some(),
@@ -92,9 +83,11 @@ pub async fn handle_transact_write_items(
     // Resolve table key info, validate inputs, parse expressions, and check
     // for duplicate targets — all in a single pass to avoid redundant
     // `table_key_info` lookups.
-    let mut prepared: Vec<PreparedOp> = Vec::with_capacity(input.transact_items.len());
-    let mut seen_targets: HashSet<String> = HashSet::with_capacity(input.transact_items.len());
-    for twi in &input.transact_items {
+    let mut prepared: Vec<PreparedOp> =
+        Vec::with_capacity(input.transact_items.inner().len());
+    let mut seen_targets: HashSet<String> =
+        HashSet::with_capacity(input.transact_items.inner().len());
+    for twi in input.transact_items.inner() {
         let op = prepare_write_op(twi, ctx).await?;
         let target_key = op.canonical_target();
         if !seen_targets.insert(target_key) {
@@ -122,13 +115,26 @@ pub async fn handle_transact_write_items(
     // the write transaction, guaranteeing that token storage and data writes
     // commit together.
     if let Some(ref token) = input.client_request_token {
-        validate_client_request_token(token)?;
+        validate_client_request_token(token.as_str())?;
     }
+
+    // Compute fingerprint keyed by the client request token for collision
+    // resistance. Build a canonical string representation of the prepared ops.
+    let fingerprint = if let Some(ref token) = input.client_request_token {
+        let items_repr: String = prepared
+            .iter()
+            .map(|p| p.canonical_target())
+            .collect::<Vec<_>>()
+            .join(",");
+        compute_fingerprint(&items_repr, token.as_str())
+    } else {
+        String::new()
+    };
 
     let token_pair = input
         .client_request_token
-        .as_deref()
-        .map(|t| (t, fingerprint.as_str()));
+        .as_ref()
+        .map(|t| (t.as_str(), fingerprint.as_str()));
 
     match ctx.storage.transact_write_items(&ops, token_pair).await {
         Ok(()) => {}
@@ -137,7 +143,7 @@ pub async fn handle_transact_write_items(
                 consumed_capacity: None,
                 item_collection_metrics: None,
             };
-            return Ok(DispatchResult::body_only(serialize_output(&output)?));
+            return Ok(output);
         }
         Err(extenddb_storage::error::StorageError::IdempotentMismatch) => {
             return Err(DynamoDbError::IdempotentParameterMismatchException(
@@ -163,21 +169,27 @@ pub async fn handle_transact_write_items(
         .sum();
 
     let consumed_capacity = capacity_helpers::batch_write_capacity(
-        input.return_consumed_capacity,
+        input
+            .return_consumed_capacity
+            .unwrap_or(ReturnConsumedCapacity::None),
         per_table_wcu.iter().map(|(t, cu)| (t.as_str(), *cu)),
     );
 
     // Collect ItemCollectionMetrics per table for write operations.
-    let mut all_icm: HashMap<String, Vec<extenddb_core::types::ItemCollectionMetrics>> =
+    let ricm = input
+        .return_item_collection_metrics
+        .unwrap_or(ReturnItemCollectionMetrics::None);
+    let mut all_icm: HashMap<TableArn, Vec<extenddb_core::types::ItemCollectionMetrics>> =
         HashMap::new();
     for p in &prepared {
-        if let Some(m) = p.item_collection_metric(input.return_item_collection_metrics) {
-            all_icm
-                .entry(p.table_name().to_owned())
-                .or_default()
-                .push(m);
+        if let Some(m) = p.item_collection_metric(ricm.clone()) {
+            let table_arn = TableArn::try_from(p.table_name().to_owned())
+                .unwrap_or_else(|_| TableArn::try_from("unknown".to_owned()).expect("static"));
+            all_icm.entry(table_arn).or_default().push(m);
         }
     }
+
+    let _ = wcu;
 
     let output = TransactWriteItemsOutput {
         consumed_capacity,
@@ -187,14 +199,7 @@ pub async fn handle_transact_write_items(
             Some(all_icm)
         },
     };
-    let body = serialize_output(&output)?;
-    Ok(DispatchResult {
-        body,
-        metrics: DispatchMetrics {
-            write_capacity_units: wcu,
-            ..Default::default()
-        },
-    })
+    Ok(output)
 }
 
 /// Parse and validate a single `TransactWriteItem`, returning a `PreparedOp`.
@@ -205,12 +210,13 @@ async fn prepare_write_op(
     if let Some(put) = &twi.put {
         let key_info = ctx
             .storage
-            .table_key_info(&ctx.account_id, &put.table_name)
+            .table_key_info(&ctx.account_id, put.table_name.as_str())
             .await
             .map_err(storage_err_to_dynamo)?;
-        validate_item_size(&put.item, ctx.limits.max_item_size_bytes)?;
-        validate_attribute_name_sizes(&put.item, &ctx.limits)?;
-        validate_key_sizes(&put.item, &key_info.key_schema, &ctx.limits)?;
+        let item = wire_map_to_item(&put.item);
+        validate_item_size(&item, ctx.limits.max_item_size_bytes)?;
+        validate_attribute_name_sizes(&item, &ctx.limits)?;
+        validate_key_sizes(&item, &key_info.key_schema, &ctx.limits)?;
         let maps = build_expression_maps(
             put.expression_attribute_names.as_ref(),
             put.expression_attribute_values.as_ref(),
@@ -235,10 +241,13 @@ async fn prepare_write_op(
             });
         return Ok(PreparedOp::Put {
             key_info,
-            item: put.item.clone(),
+            item,
             condition,
             maps,
-            return_values_on_ccf: put.return_values_on_condition_check_failure,
+            return_values_on_ccf: put
+                .return_values_on_condition_check_failure
+                .clone()
+                .unwrap_or(ReturnValuesOnConditionCheckFailure::None),
             stream,
         });
     }
@@ -246,9 +255,10 @@ async fn prepare_write_op(
     if let Some(del) = &twi.delete {
         let key_info = ctx
             .storage
-            .table_key_info(&ctx.account_id, &del.table_name)
+            .table_key_info(&ctx.account_id, del.table_name.as_str())
             .await
             .map_err(storage_err_to_dynamo)?;
+        let key = wire_map_to_item(&del.key);
         let maps = build_expression_maps(
             del.expression_attribute_names.as_ref(),
             del.expression_attribute_values.as_ref(),
@@ -273,10 +283,13 @@ async fn prepare_write_op(
             });
         return Ok(PreparedOp::Delete {
             key_info,
-            key: del.key.clone(),
+            key,
             condition,
             maps,
-            return_values_on_ccf: del.return_values_on_condition_check_failure,
+            return_values_on_ccf: del
+                .return_values_on_condition_check_failure
+                .clone()
+                .unwrap_or(ReturnValuesOnConditionCheckFailure::None),
             stream,
         });
     }
@@ -284,9 +297,10 @@ async fn prepare_write_op(
     if let Some(upd) = &twi.update {
         let key_info = ctx
             .storage
-            .table_key_info(&ctx.account_id, &upd.table_name)
+            .table_key_info(&ctx.account_id, upd.table_name.as_str())
             .await
             .map_err(storage_err_to_dynamo)?;
+        let key = wire_map_to_item(&upd.key);
         let maps = build_expression_maps(
             upd.expression_attribute_names.as_ref(),
             upd.expression_attribute_values.as_ref(),
@@ -315,11 +329,14 @@ async fn prepare_write_op(
             });
         return Ok(PreparedOp::Update {
             key_info,
-            key: upd.key.clone(),
+            key,
             actions,
             condition,
             maps,
-            return_values_on_ccf: upd.return_values_on_condition_check_failure,
+            return_values_on_ccf: upd
+                .return_values_on_condition_check_failure
+                .clone()
+                .unwrap_or(ReturnValuesOnConditionCheckFailure::None),
             stream,
         });
     }
@@ -327,9 +344,10 @@ async fn prepare_write_op(
     if let Some(cc) = &twi.condition_check {
         let key_info = ctx
             .storage
-            .table_key_info(&ctx.account_id, &cc.table_name)
+            .table_key_info(&ctx.account_id, cc.table_name.as_str())
             .await
             .map_err(storage_err_to_dynamo)?;
+        let key = wire_map_to_item(&cc.key);
         let maps = build_expression_maps(
             cc.expression_attribute_names.as_ref(),
             cc.expression_attribute_values.as_ref(),
@@ -353,10 +371,13 @@ async fn prepare_write_op(
         }
         return Ok(PreparedOp::ConditionCheck {
             key_info,
-            key: cc.key.clone(),
+            key,
             condition,
             maps,
-            return_values_on_ccf: cc.return_values_on_condition_check_failure,
+            return_values_on_ccf: cc
+                .return_values_on_condition_check_failure
+                .clone()
+                .unwrap_or(ReturnValuesOnConditionCheckFailure::None),
         });
     }
 

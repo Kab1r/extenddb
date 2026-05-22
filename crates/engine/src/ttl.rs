@@ -5,15 +5,13 @@
 
 use extenddb_core::error::DynamoDbError;
 use extenddb_core::types::{
-    DescribeTimeToLiveInput, DescribeTimeToLiveOutput, TimeToLiveSpecificationOutput,
-    TimeToLiveStatus, UpdateTimeToLiveInput, UpdateTimeToLiveOutput,
+    DescribeTimeToLiveInput, DescribeTimeToLiveOutput, TimeToLiveSpecification, TimeToLiveStatus,
+    UpdateTimeToLiveInput, UpdateTimeToLiveOutput,
 };
 use extenddb_core::validation::validate_table_name;
 use extenddb_storage::error::StorageError;
-use serde_json::Value;
 
 use crate::OperationContext;
-use crate::serialize_output;
 
 /// Handle `DescribeTimeToLive` — return TTL configuration for a table.
 ///
@@ -22,24 +20,20 @@ use crate::serialize_output;
 /// Returns `ResourceNotFoundException` if the table does not exist.
 /// Returns `InternalServerError` on storage failures.
 pub async fn handle_describe_time_to_live(
-    body: Value,
+    input: DescribeTimeToLiveInput,
     ctx: &OperationContext,
-) -> Result<Value, DynamoDbError> {
-    let input: DescribeTimeToLiveInput =
-        serde_json::from_value(body).map_err(crate::deserialize_error)?;
-
-    validate_table_name(&input.table_name, &ctx.limits)?;
+) -> Result<DescribeTimeToLiveOutput, DynamoDbError> {
+    validate_table_name(input.table_name.as_str(), &ctx.limits)?;
 
     let desc = ctx
         .storage
-        .describe_ttl(&ctx.account_id, &input.table_name)
+        .describe_ttl(&ctx.account_id, input.table_name.as_str())
         .await
         .map_err(storage_to_dynamo)?;
 
-    let output = DescribeTimeToLiveOutput {
-        time_to_live_description: desc,
-    };
-    serialize_output(&output)
+    Ok(DescribeTimeToLiveOutput {
+        time_to_live_description: Some(desc),
+    })
 }
 
 /// Handle `UpdateTimeToLive` — enable or disable TTL on a table attribute.
@@ -55,24 +49,21 @@ pub async fn handle_describe_time_to_live(
 /// Returns `ResourceNotFoundException` if the table does not exist.
 /// Returns `InternalServerError` on storage failures.
 pub async fn handle_update_time_to_live(
-    body: Value,
+    input: UpdateTimeToLiveInput,
     ctx: &OperationContext,
-) -> Result<Value, DynamoDbError> {
-    let input: UpdateTimeToLiveInput =
-        serde_json::from_value(body).map_err(crate::deserialize_error)?;
-
-    validate_table_name(&input.table_name, &ctx.limits)?;
-    validate_ttl_attribute_name(&input.time_to_live_specification.attribute_name)?;
+) -> Result<UpdateTimeToLiveOutput, DynamoDbError> {
+    validate_table_name(input.table_name.as_str(), &ctx.limits)?;
+    validate_ttl_attribute_name(input.time_to_live_specification.attribute_name.as_str())?;
 
     // S4: Idempotency check — DynamoDB rejects enabling TTL when already
     // enabled, and disabling when already disabled.
     let current = ctx
         .storage
-        .describe_ttl(&ctx.account_id, &input.table_name)
+        .describe_ttl(&ctx.account_id, input.table_name.as_str())
         .await
         .map_err(storage_to_dynamo)?;
 
-    let already_enabled = current.time_to_live_status == TimeToLiveStatus::Enabled;
+    let already_enabled = current.time_to_live_status == Some(TimeToLiveStatus::Enabled);
     if input.time_to_live_specification.enabled && already_enabled {
         return Err(DynamoDbError::ValidationException(
             "TimeToLive is already enabled".to_owned(),
@@ -87,8 +78,8 @@ pub async fn handle_update_time_to_live(
     ctx.storage
         .update_ttl(
             &ctx.account_id,
-            &input.table_name,
-            &input.time_to_live_specification.attribute_name,
+            input.table_name.as_str(),
+            input.time_to_live_specification.attribute_name.as_str(),
             input.time_to_live_specification.enabled,
         )
         .await
@@ -99,8 +90,12 @@ pub async fn handle_update_time_to_live(
         // operations on the table, but the handler awaits completion).
         // If it fails, the TTL sweeper will retry on its next cycle.
         let account_id = ctx.account_id.clone();
-        let table_name = input.table_name.clone();
-        let attr = input.time_to_live_specification.attribute_name.clone();
+        let table_name = input.table_name.as_str().to_owned();
+        let attr = input
+            .time_to_live_specification
+            .attribute_name
+            .as_str()
+            .to_owned();
         if let Err(e) = ctx
             .storage
             .create_ttl_index(&account_id, &table_name, &attr)
@@ -111,22 +106,22 @@ pub async fn handle_update_time_to_live(
     } else {
         // Disable path: metadata already updated (sweeper won't pick up this table).
         // Drop the index. Safe because sweeper checks ttl_index_ready which is now FALSE.
+        let table_name = input.table_name.as_str().to_owned();
         if let Err(e) = ctx
             .storage
-            .drop_ttl_index(&ctx.account_id, &input.table_name)
+            .drop_ttl_index(&ctx.account_id, &table_name)
             .await
         {
-            tracing::warn!("TTL index drop failed for {}: {e}", input.table_name);
+            tracing::warn!("TTL index drop failed for {table_name}: {e}");
         }
     }
 
-    let output = UpdateTimeToLiveOutput {
-        time_to_live_specification: TimeToLiveSpecificationOutput {
-            attribute_name: input.time_to_live_specification.attribute_name,
+    Ok(UpdateTimeToLiveOutput {
+        time_to_live_specification: Some(TimeToLiveSpecification {
             enabled: input.time_to_live_specification.enabled,
-        },
-    };
-    serialize_output(&output)
+            attribute_name: input.time_to_live_specification.attribute_name,
+        }),
+    })
 }
 
 /// Validate a TTL attribute name.

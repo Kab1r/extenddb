@@ -4,11 +4,9 @@
 //! `UpdateTable` operation handler.
 
 use extenddb_core::error::DynamoDbError;
-use extenddb_core::types::{BillingMode, UpdateTableInput};
-use serde_json::Value;
+use extenddb_core::types::{BillingMode, UpdateTableInput, UpdateTableOutput};
 
 use crate::OperationContext;
-use crate::serialize_output;
 
 /// Handle `UpdateTable` — modify billing mode, throughput, deletion protection,
 /// or GSI configuration.
@@ -24,12 +22,10 @@ use crate::serialize_output;
 /// Returns `ResourceInUseException` if the table is not ACTIVE.
 /// Returns `InternalServerError` on storage failures.
 pub async fn handle_update_table(
-    body: Value,
+    input: UpdateTableInput,
     ctx: &OperationContext,
-) -> Result<Value, DynamoDbError> {
-    let input: UpdateTableInput = serde_json::from_value(body).map_err(crate::deserialize_error)?;
-
-    if input.table_name.is_empty() {
+) -> Result<UpdateTableOutput, DynamoDbError> {
+    if input.table_name.as_str().is_empty() {
         return Err(DynamoDbError::ValidationException(
             "TableName must not be empty".to_owned(),
         ));
@@ -81,7 +77,9 @@ pub async fn handle_update_table(
 
     // Validate throughput values (must be > 0).
     if let Some(ref tp) = input.provisioned_throughput {
-        if tp.read_capacity_units < 1 || tp.write_capacity_units < 1 {
+        let rcu: i64 = tp.read_capacity_units.clone().into();
+        let wcu: i64 = tp.write_capacity_units.clone().into();
+        if rcu < 1 || wcu < 1 {
             return Err(DynamoDbError::ValidationException(
                 "One or more parameter values were invalid: ReadCapacityUnits and WriteCapacityUnits must each be at least 1".to_owned(),
             ));
@@ -110,23 +108,23 @@ pub async fn handle_update_table(
             }
             // M3: Validate index names the same way CreateTable does.
             if let Some(create) = &update.create {
-                extenddb_core::validation::validate_index_name(&create.index_name)?;
-                if create.key_schema.is_empty() {
+                extenddb_core::validation::validate_index_name(create.index_name.as_str())?;
+                if create.key_schema.inner().is_empty() {
                     return Err(DynamoDbError::ValidationException(
                         "One or more parameter values were invalid: KeySchema must not be empty for GSI creation".to_owned(),
                     ));
                 }
                 // Validate that all key attributes are defined in AttributeDefinitions
                 let attr_defs = input.attribute_definitions.as_deref().unwrap_or(&[]);
-                for ks in &create.key_schema {
+                for ks in create.key_schema.inner() {
                     if !attr_defs
                         .iter()
-                        .any(|ad| ad.attribute_name == ks.attribute_name)
+                        .any(|ad| ad.attribute_name.as_str() == ks.attribute_name.as_str())
                     {
                         return Err(DynamoDbError::ValidationException(format!(
                             "One or more parameter values were invalid: Some index key attributes are not defined in AttributeDefinitions. \
                              Keys: [{}], AttributeDefinitions: [{}]",
-                            ks.attribute_name,
+                            ks.attribute_name.as_str(),
                             attr_defs
                                 .iter()
                                 .map(|ad| ad.attribute_name.as_str())
@@ -137,7 +135,7 @@ pub async fn handle_update_table(
                 }
             }
             if let Some(delete) = &update.delete {
-                extenddb_core::validation::validate_index_name(&delete.index_name)?;
+                extenddb_core::validation::validate_index_name(delete.index_name.as_str())?;
             }
         }
     }
@@ -174,8 +172,8 @@ pub async fn handle_update_table(
             }
         })?;
 
-    let output = extenddb_core::types::UpdateTableOutput {
-        table_description: desc,
+    let output = UpdateTableOutput {
+        table_description: Some(desc),
     };
-    serialize_output(&output)
+    Ok(output)
 }

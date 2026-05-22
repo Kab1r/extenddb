@@ -1,45 +1,16 @@
 // Copyright 2026 ExtendDB contributors
 // SPDX-License-Identifier: Apache-2.0
-use serde_json::Value;
 
 use extenddb_core::error::{DynamoDbError, ErrorMessageKey, error_message};
 use extenddb_core::types::{CreateTableInput, CreateTableOutput};
 use extenddb_core::validation::validate_create_table;
 
 use crate::OperationContext;
-use crate::serialize_output;
 
 pub async fn handle_create_table(
-    body: Value,
+    input: CreateTableInput,
     ctx: &OperationContext,
-) -> Result<Value, DynamoDbError> {
-    crate::validate_enum_fields(
-        &body,
-        &[(
-            "BillingMode",
-            "billingMode",
-            &["PROVISIONED", "PAY_PER_REQUEST"],
-        )],
-    )?;
-
-    let input: CreateTableInput = serde_json::from_value(body).map_err(|e| {
-        let msg = e.to_string();
-        if msg.contains("validation error detected")
-            || msg.contains("parameter values were invalid")
-        {
-            DynamoDbError::ValidationException(msg)
-        } else if msg.contains("missing field") && msg.contains("TableName") {
-            DynamoDbError::ValidationException(
-                "The parameter 'TableName' is required but was not present in the request"
-                    .to_owned(),
-            )
-        } else {
-            DynamoDbError::SerializationException(format!(
-                "Start of structure or map found where not expected: {e}"
-            ))
-        }
-    })?;
-
+) -> Result<CreateTableOutput, DynamoDbError> {
     validate_create_table(&input, &ctx.limits)?;
 
     let table_desc = ctx
@@ -49,9 +20,9 @@ pub async fn handle_create_table(
         .map_err(storage_err_to_dynamo)?;
 
     let output = CreateTableOutput {
-        table_description: table_desc,
+        table_description: Some(table_desc),
     };
-    serialize_output(&output)
+    Ok(output)
 }
 
 pub(crate) fn storage_err_to_dynamo(e: extenddb_storage::error::StorageError) -> DynamoDbError {
@@ -95,7 +66,7 @@ pub(crate) fn storage_err_to_dynamo(e: extenddb_storage::error::StorageError) ->
             None,
         ),
         StorageError::TransactionCanceled(reasons) => {
-            let reason_strs: Vec<String> = reasons.iter().map(|r| r.code.clone()).collect();
+            let reason_strs: Vec<String> = reasons.iter().map(|r| r.code.clone().unwrap_or_default()).collect();
             DynamoDbError::TransactionCanceledException {
                 message: format!(
                     "Transaction cancelled, please refer cancellation reasons for specific reasons [{}]",

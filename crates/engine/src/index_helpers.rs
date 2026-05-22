@@ -38,19 +38,21 @@ pub fn apply_index_projection(
     index_info: &IndexInfo,
     base_key_schema: &[KeySchemaElement],
 ) -> Item {
+    // `projection_type` is `Option<ProjectionType>` on the generated type.
+    // Treat `None` the same as `All` (project everything).
     match index_info.projection.projection_type {
-        ProjectionType::All => item.clone(),
-        ProjectionType::KeysOnly | ProjectionType::Include => {
+        Some(ProjectionType::All) | None => item.clone(),
+        Some(ProjectionType::KeysOnly) | Some(ProjectionType::Include) => {
             let mut allowed: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
             for ks in base_key_schema {
-                allowed.insert(&ks.attribute_name);
+                allowed.insert(ks.attribute_name.as_str());
             }
             for ks in &index_info.key_schema {
-                allowed.insert(&ks.attribute_name);
+                allowed.insert(ks.attribute_name.as_str());
             }
             if let Some(ref non_key) = index_info.projection.non_key_attributes {
-                for attr in non_key {
-                    allowed.insert(attr);
+                for attr in non_key.inner() {
+                    allowed.insert(attr.as_str());
                 }
             }
             item.iter()
@@ -58,6 +60,8 @@ pub fn apply_index_projection(
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect()
         }
+        // Non-exhaustive: treat unknown as All.
+        _ => item.clone(),
     }
 }
 
@@ -72,7 +76,9 @@ pub fn validate_scan_exclusive_start_key(
 ) -> Result<(), extenddb_core::error::DynamoDbError> {
     let required = combined_lek_key_schema(&key_info.key_schema, index_info);
     for ks in &required {
-        if !start_key.contains_key(&ks.attribute_name) {
+        // `attribute_name` is `KeySchemaAttributeName` (newtype around String).
+        // `Item` is `BTreeMap<String, AV>`, so we need `.as_str()` for the lookup.
+        if !start_key.contains_key(ks.attribute_name.as_str()) {
             let msg = if index_info.is_some() {
                 "The provided starting key is invalid".to_owned()
             } else {

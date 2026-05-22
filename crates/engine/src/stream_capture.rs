@@ -19,5 +19,5 @@ pub fn stream_view_type(key_info: &TableKeyInfo) -> Option<StreamViewType> {
     if !spec.stream_enabled {
         return None;
     }
-    spec.stream_view_type
+    spec.stream_view_type.clone()
 }

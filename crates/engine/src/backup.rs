@@ -3,201 +3,144 @@
 
 //! Engine handlers for DynamoDB backup and point-in-time recovery operations.
 
+use aws_sdk_dynamodb_server::input::{
+    CreateBackupInput, DeleteBackupInput, DescribeBackupInput, DescribeContinuousBackupsInput,
+    ListBackupsInput, RestoreTableFromBackupInput, RestoreTableToPointInTimeInput,
+    UpdateContinuousBackupsInput,
+};
+use aws_sdk_dynamodb_server::output::{
+    CreateBackupOutput, DeleteBackupOutput, DescribeBackupOutput, DescribeContinuousBackupsOutput,
+    ListBackupsOutput, RestoreTableFromBackupOutput, RestoreTableToPointInTimeOutput,
+    UpdateContinuousBackupsOutput,
+};
 use extenddb_core::error::DynamoDbError;
-use serde_json::{Value, json};
 
-use crate::{OperationContext, serialize_output};
+use crate::OperationContext;
 
 /// Handle `CreateBackup`.
 pub(crate) async fn handle_create_backup(
-    body: Value,
+    input: CreateBackupInput,
     ctx: &OperationContext,
-) -> Result<Value, DynamoDbError> {
-    let table_name = body
-        .get("TableName")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| {
-            DynamoDbError::ValidationException(
-                "1 validation error detected: Value null at 'tableName' \
-                 failed to satisfy constraint: Member must not be null"
-                    .to_owned(),
-            )
-        })?;
-    let backup_name = body
-        .get("BackupName")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| {
-            DynamoDbError::ValidationException(
-                "1 validation error detected: Value null at 'backupName' \
-                 failed to satisfy constraint: Member must not be null"
-                    .to_owned(),
-            )
-        })?;
-
+) -> Result<CreateBackupOutput, DynamoDbError> {
     let details = ctx
         .storage
-        .create_backup(&ctx.account_id, table_name, backup_name)
+        .create_backup(
+            &ctx.account_id,
+            input.table_name.as_str(),
+            input.backup_name.as_str(),
+        )
         .await
         .map_err(storage_err_to_dynamo)?;
 
-    serialize_output(&json!({ "BackupDetails": details }))
+    Ok(CreateBackupOutput {
+        backup_details: Some(details),
+    })
 }
 
 /// Handle `DescribeBackup`.
 pub(crate) async fn handle_describe_backup(
-    body: Value,
+    input: DescribeBackupInput,
     ctx: &OperationContext,
-) -> Result<Value, DynamoDbError> {
-    let backup_arn = body
-        .get("BackupArn")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| {
-            DynamoDbError::ValidationException(
-                "1 validation error detected: Value null at 'backupArn' \
-                 failed to satisfy constraint: Member must not be null"
-                    .to_owned(),
-            )
-        })?;
-
+) -> Result<DescribeBackupOutput, DynamoDbError> {
     let desc = ctx
         .storage
-        .describe_backup(backup_arn)
+        .describe_backup(input.backup_arn.as_str())
         .await
         .map_err(storage_err_to_dynamo)?;
 
-    serialize_output(&json!({ "BackupDescription": desc }))
+    Ok(DescribeBackupOutput {
+        backup_description: Some(desc),
+    })
 }
 
 /// Handle `ListBackups`.
 pub(crate) async fn handle_list_backups(
-    body: Value,
+    input: ListBackupsInput,
     ctx: &OperationContext,
-) -> Result<Value, DynamoDbError> {
-    let table_name = body.get("TableName").and_then(|v| v.as_str());
-
+) -> Result<ListBackupsOutput, DynamoDbError> {
+    let table_name = input.table_name.as_ref().map(|t| t.as_str());
     let summaries = ctx
         .storage
         .list_backups(&ctx.account_id, table_name)
         .await
         .map_err(storage_err_to_dynamo)?;
 
-    serialize_output(&json!({ "BackupSummaries": summaries }))
+    Ok(ListBackupsOutput {
+        backup_summaries: Some(summaries),
+        last_evaluated_backup_arn: None,
+    })
 }
 
 /// Handle `DeleteBackup`.
 pub(crate) async fn handle_delete_backup(
-    body: Value,
+    input: DeleteBackupInput,
     ctx: &OperationContext,
-) -> Result<Value, DynamoDbError> {
-    let backup_arn = body
-        .get("BackupArn")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| {
-            DynamoDbError::ValidationException(
-                "1 validation error detected: Value null at 'backupArn' \
-                 failed to satisfy constraint: Member must not be null"
-                    .to_owned(),
-            )
-        })?;
-
+) -> Result<DeleteBackupOutput, DynamoDbError> {
     let desc = ctx
         .storage
-        .delete_backup(backup_arn)
+        .delete_backup(input.backup_arn.as_str())
         .await
         .map_err(storage_err_to_dynamo)?;
 
-    serialize_output(&json!({ "BackupDescription": desc }))
+    Ok(DeleteBackupOutput {
+        backup_description: Some(desc),
+    })
 }
 
 /// Handle `RestoreTableFromBackup`.
 pub(crate) async fn handle_restore_table_from_backup(
-    body: Value,
+    input: RestoreTableFromBackupInput,
     ctx: &OperationContext,
-) -> Result<Value, DynamoDbError> {
-    let target_table_name = body
-        .get("TargetTableName")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| {
-            DynamoDbError::ValidationException(
-                "1 validation error detected: Value null at 'targetTableName' \
-                 failed to satisfy constraint: Member must not be null"
-                    .to_owned(),
-            )
-        })?;
-    let backup_arn = body
-        .get("BackupArn")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| {
-            DynamoDbError::ValidationException(
-                "1 validation error detected: Value null at 'backupArn' \
-                 failed to satisfy constraint: Member must not be null"
-                    .to_owned(),
-            )
-        })?;
-
+) -> Result<RestoreTableFromBackupOutput, DynamoDbError> {
     let desc = ctx
         .storage
-        .restore_table_from_backup(&ctx.account_id, target_table_name, backup_arn)
+        .restore_table_from_backup(
+            &ctx.account_id,
+            input.target_table_name.as_str(),
+            input.backup_arn.as_str(),
+        )
         .await
         .map_err(storage_err_to_dynamo)?;
 
-    serialize_output(&json!({ "TableDescription": desc }))
+    Ok(RestoreTableFromBackupOutput {
+        table_description: Some(desc),
+    })
 }
 
 /// Handle `DescribeContinuousBackups`.
 pub(crate) async fn handle_describe_continuous_backups(
-    body: Value,
+    input: DescribeContinuousBackupsInput,
     ctx: &OperationContext,
-) -> Result<Value, DynamoDbError> {
-    let table_name = body
-        .get("TableName")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| {
-            DynamoDbError::ValidationException(
-                "1 validation error detected: Value null at 'tableName' \
-                 failed to satisfy constraint: Member must not be null"
-                    .to_owned(),
-            )
-        })?;
-
+) -> Result<DescribeContinuousBackupsOutput, DynamoDbError> {
     let desc = ctx
         .storage
-        .describe_continuous_backups(&ctx.account_id, table_name)
+        .describe_continuous_backups(&ctx.account_id, input.table_name.as_str())
         .await
         .map_err(storage_err_to_dynamo)?;
 
-    serialize_output(&json!({ "ContinuousBackupsDescription": desc }))
+    Ok(DescribeContinuousBackupsOutput {
+        continuous_backups_description: Some(desc),
+    })
 }
 
 /// Handle `UpdateContinuousBackups`.
 pub(crate) async fn handle_update_continuous_backups(
-    body: Value,
+    input: UpdateContinuousBackupsInput,
     ctx: &OperationContext,
-) -> Result<Value, DynamoDbError> {
-    let table_name = body
-        .get("TableName")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| {
-            DynamoDbError::ValidationException(
-                "1 validation error detected: Value null at 'tableName' \
-                 failed to satisfy constraint: Member must not be null"
-                    .to_owned(),
-            )
-        })?;
-
-    let pitr_enabled = body
-        .get("PointInTimeRecoverySpecification")
-        .and_then(|v| v.get("PointInTimeRecoveryEnabled"))
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
+) -> Result<UpdateContinuousBackupsOutput, DynamoDbError> {
+    let pitr_enabled = input
+        .point_in_time_recovery_specification
+        .point_in_time_recovery_enabled;
 
     let desc = ctx
         .storage
-        .update_continuous_backups(&ctx.account_id, table_name, pitr_enabled)
+        .update_continuous_backups(&ctx.account_id, input.table_name.as_str(), pitr_enabled)
         .await
         .map_err(storage_err_to_dynamo)?;
 
-    serialize_output(&json!({ "ContinuousBackupsDescription": desc }))
+    Ok(UpdateContinuousBackupsOutput {
+        continuous_backups_description: Some(desc),
+    })
 }
 
 /// Handle `RestoreTableToPointInTime`.
@@ -207,9 +150,9 @@ pub(crate) async fn handle_update_continuous_backups(
 /// `RestoreDateTime`), which violates tenet 1 (fidelity over features).
 /// Until real PITR is implemented, return an error.
 pub(crate) async fn handle_restore_table_to_point_in_time(
-    _body: Value,
+    _input: RestoreTableToPointInTimeInput,
     _ctx: &OperationContext,
-) -> Result<Value, DynamoDbError> {
+) -> Result<RestoreTableToPointInTimeOutput, DynamoDbError> {
     // TODO(fidelity): Implement real PITR using PostgreSQL temporal/history
     // table approach — item_history table capturing every mutation, DISTINCT ON
     // query to reconstruct state at time T, 35-day retention via background

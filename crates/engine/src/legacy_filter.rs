@@ -37,13 +37,18 @@ pub fn desugar_key_conditions(
         ))
     })?;
 
-    if hash_cond.comparison_operator != "EQ" {
+    if hash_cond.comparison_operator.as_str() != "EQ" {
         return Err(DynamoDbError::ValidationException(
             "Query key condition not supported".to_owned(),
         ));
     }
 
-    if hash_cond.attribute_value_list.len() != 1 {
+    let hash_avl = hash_cond
+        .attribute_value_list
+        .as_deref()
+        .unwrap_or_default();
+
+    if hash_avl.len() != 1 {
         return Err(DynamoDbError::ValidationException(
             "Query key condition must have exactly one value for EQ".to_owned(),
         ));
@@ -51,10 +56,7 @@ pub fn desugar_key_conditions(
 
     let mut values = HashMap::new();
     let pk_placeholder = "_kc_pk".to_owned();
-    values.insert(
-        pk_placeholder.clone(),
-        hash_cond.attribute_value_list[0].clone(),
-    );
+    values.insert(pk_placeholder.clone(), hash_avl[0].clone());
 
     let pk_path = vec![PathElement::Attribute(hash_attr.to_owned())];
     let pk_value = Expr::Placeholder(pk_placeholder.clone());
@@ -104,15 +106,16 @@ fn desugar_sk_condition(
     values: &mut HashMap<String, AttributeValue>,
 ) -> Result<SortKeyCondition, DynamoDbError> {
     let path = vec![PathElement::Attribute(range_name.to_owned())];
+    let avl = cond.attribute_value_list.as_deref().unwrap_or_default();
     match cond.comparison_operator.as_str() {
         "EQ" | "LE" | "LT" | "GE" | "GT" => {
-            if cond.attribute_value_list.len() != 1 {
+            if avl.len() != 1 {
                 return Err(DynamoDbError::ValidationException(
                     "Invalid number of values for comparison".to_owned(),
                 ));
             }
             let placeholder = "_kc_sk".to_owned();
-            values.insert(placeholder.clone(), cond.attribute_value_list[0].clone());
+            values.insert(placeholder.clone(), avl[0].clone());
             let op = match cond.comparison_operator.as_str() {
                 "EQ" => CompareOp::Eq,
                 "LE" => CompareOp::Le,
@@ -128,15 +131,15 @@ fn desugar_sk_condition(
             })
         }
         "BETWEEN" => {
-            if cond.attribute_value_list.len() != 2 {
+            if avl.len() != 2 {
                 return Err(DynamoDbError::ValidationException(
                     "BETWEEN requires exactly 2 values".to_owned(),
                 ));
             }
             let lo_placeholder = "_kc_sk_lo".to_owned();
             let hi_placeholder = "_kc_sk_hi".to_owned();
-            values.insert(lo_placeholder.clone(), cond.attribute_value_list[0].clone());
-            values.insert(hi_placeholder.clone(), cond.attribute_value_list[1].clone());
+            values.insert(lo_placeholder.clone(), avl[0].clone());
+            values.insert(hi_placeholder.clone(), avl[1].clone());
             Ok(SortKeyCondition::Between {
                 path,
                 low: Expr::Placeholder(lo_placeholder),
@@ -144,13 +147,13 @@ fn desugar_sk_condition(
             })
         }
         "BEGINS_WITH" => {
-            if cond.attribute_value_list.len() != 1 {
+            if avl.len() != 1 {
                 return Err(DynamoDbError::ValidationException(
                     "BEGINS_WITH requires exactly 1 value".to_owned(),
                 ));
             }
             let placeholder = "_kc_sk".to_owned();
-            values.insert(placeholder.clone(), cond.attribute_value_list[0].clone());
+            values.insert(placeholder.clone(), avl[0].clone());
             Ok(SortKeyCondition::BeginsWith {
                 path,
                 prefix: Expr::Placeholder(placeholder),
@@ -214,16 +217,17 @@ fn desugar_one_filter_condition(
     values: &mut HashMap<String, AttributeValue>,
     counter: &mut u32,
 ) -> Result<Expr, DynamoDbError> {
+    let avl = cond.attribute_value_list.as_deref().unwrap_or_default();
     match cond.comparison_operator.as_str() {
         "EQ" | "NE" | "LE" | "LT" | "GE" | "GT" => {
-            if cond.attribute_value_list.len() != 1 {
+            if avl.len() != 1 {
                 return Err(DynamoDbError::ValidationException(
                     "Invalid number of attribute values for comparison".to_owned(),
                 ));
             }
             let placeholder = format!("_f{counter}");
             *counter += 1;
-            values.insert(placeholder.clone(), cond.attribute_value_list[0].clone());
+            values.insert(placeholder.clone(), avl[0].clone());
             let op = match cond.comparison_operator.as_str() {
                 "EQ" => CompareOp::Eq,
                 "NE" => CompareOp::Ne,
@@ -240,7 +244,7 @@ fn desugar_one_filter_condition(
             })
         }
         "BETWEEN" => {
-            if cond.attribute_value_list.len() != 2 {
+            if avl.len() != 2 {
                 return Err(DynamoDbError::ValidationException(
                     "BETWEEN requires exactly 2 values".to_owned(),
                 ));
@@ -249,8 +253,8 @@ fn desugar_one_filter_condition(
             *counter += 1;
             let hi = format!("_f{counter}");
             *counter += 1;
-            values.insert(lo.clone(), cond.attribute_value_list[0].clone());
-            values.insert(hi.clone(), cond.attribute_value_list[1].clone());
+            values.insert(lo.clone(), avl[0].clone());
+            values.insert(hi.clone(), avl[1].clone());
             Ok(Expr::Between {
                 operand: Box::new(path.clone()),
                 low: Box::new(Expr::Placeholder(lo)),
@@ -258,42 +262,42 @@ fn desugar_one_filter_condition(
             })
         }
         "BEGINS_WITH" => {
-            if cond.attribute_value_list.len() != 1 {
+            if avl.len() != 1 {
                 return Err(DynamoDbError::ValidationException(
                     "BEGINS_WITH requires exactly 1 value".to_owned(),
                 ));
             }
             let placeholder = format!("_f{counter}");
             *counter += 1;
-            values.insert(placeholder.clone(), cond.attribute_value_list[0].clone());
+            values.insert(placeholder.clone(), avl[0].clone());
             Ok(Expr::Function {
                 name: "begins_with".to_owned(),
                 args: vec![path.clone(), Expr::Placeholder(placeholder)],
             })
         }
         "CONTAINS" => {
-            if cond.attribute_value_list.len() != 1 {
+            if avl.len() != 1 {
                 return Err(DynamoDbError::ValidationException(
                     "CONTAINS requires exactly 1 value".to_owned(),
                 ));
             }
             let placeholder = format!("_f{counter}");
             *counter += 1;
-            values.insert(placeholder.clone(), cond.attribute_value_list[0].clone());
+            values.insert(placeholder.clone(), avl[0].clone());
             Ok(Expr::Function {
                 name: "contains".to_owned(),
                 args: vec![path.clone(), Expr::Placeholder(placeholder)],
             })
         }
         "NOT_CONTAINS" => {
-            if cond.attribute_value_list.len() != 1 {
+            if avl.len() != 1 {
                 return Err(DynamoDbError::ValidationException(
                     "NOT_CONTAINS requires exactly 1 value".to_owned(),
                 ));
             }
             let placeholder = format!("_f{counter}");
             *counter += 1;
-            values.insert(placeholder.clone(), cond.attribute_value_list[0].clone());
+            values.insert(placeholder.clone(), avl[0].clone());
             Ok(Expr::Not(Box::new(Expr::Function {
                 name: "contains".to_owned(),
                 args: vec![path.clone(), Expr::Placeholder(placeholder)],
@@ -308,13 +312,12 @@ fn desugar_one_filter_condition(
             args: vec![path.clone()],
         }),
         "IN" => {
-            if cond.attribute_value_list.is_empty() {
+            if avl.is_empty() {
                 return Err(DynamoDbError::ValidationException(
                     "IN requires at least 1 value".to_owned(),
                 ));
             }
-            let placeholders: Vec<Expr> = cond
-                .attribute_value_list
+            let placeholders: Vec<Expr> = avl
                 .iter()
                 .map(|v| {
                     let placeholder = format!("_f{counter}");

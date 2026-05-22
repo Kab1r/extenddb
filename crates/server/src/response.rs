@@ -48,11 +48,13 @@ pub(crate) fn error_response(error: &DynamoDbError, request_id: &str) -> Respons
     }
     // TransactionCanceledException includes per-item CancellationReasons
     if let Some(reasons) = error.cancellation_reasons() {
-        body["CancellationReasons"] = serde_json::to_value(reasons).unwrap_or_default();
+        body["CancellationReasons"] = serde_json::Value::Array(
+            reasons.iter().map(cancellation_reason_to_json).collect(),
+        );
     }
     // ConditionalCheckFailedException includes the old item when requested
     if let Some(item) = error.condition_check_item() {
-        body["Item"] = serde_json::to_value(item).unwrap_or_default();
+        body["Item"] = extenddb_core::types::item_to_json(item);
     }
     let body_bytes =
         serde_json::to_vec(&body).unwrap_or_else(|_| SERIALIZATION_FAILURE_BODY.to_vec());
@@ -70,6 +72,28 @@ pub(crate) fn error_response(error: &DynamoDbError, request_id: &str) -> Respons
         body_bytes,
     )
         .into_response()
+}
+
+/// Convert a `CancellationReason` (which has no `serde::Serialize`) to a `serde_json::Value`.
+///
+/// Produces `{"Code": "...", "Message": "...", "Item": {...}}` matching the DynamoDB wire format.
+fn cancellation_reason_to_json(reason: &extenddb_core::types::CancellationReason) -> serde_json::Value {
+    let mut obj = serde_json::Map::new();
+    if let Some(code) = reason.code() {
+        obj.insert("Code".to_owned(), serde_json::Value::String(code.to_owned()));
+    }
+    if let Some(message) = reason.message() {
+        obj.insert("Message".to_owned(), serde_json::Value::String(message.to_owned()));
+    }
+    if let Some(item) = reason.item() {
+        // item is HashMap<AttributeName, AttributeValue>; convert each av to JSON.
+        let map: serde_json::Map<String, serde_json::Value> = item
+            .iter()
+            .map(|(k, v)| (k.as_str().to_owned(), extenddb_core::types::av_to_json(v)))
+            .collect();
+        obj.insert("Item".to_owned(), serde_json::Value::Object(map));
+    }
+    serde_json::Value::Object(obj)
 }
 
 /// Classify and record error metrics for a failed `DynamoDB` request.

@@ -6,9 +6,8 @@
 use extenddb_core::error::DynamoDbError;
 use extenddb_core::limits::LimitsConfig;
 use extenddb_core::types::DescribeLimitsOutput;
-use serde_json::Value;
 
-use crate::serialize_output;
+use crate::OperationContext;
 
 /// Handle `DescribeLimits` — return account-level throughput limits.
 ///
@@ -16,15 +15,22 @@ use crate::serialize_output;
 ///
 /// # Errors
 ///
-/// Returns `InternalServerError` if serialization fails.
-pub fn handle_describe_limits(limits: &LimitsConfig) -> Result<Value, DynamoDbError> {
-    let output = DescribeLimitsOutput {
-        account_max_read_capacity_units: i64::try_from(limits.per_account_max_rcu)
-            .unwrap_or(i64::MAX),
-        account_max_write_capacity_units: i64::try_from(limits.per_account_max_wcu)
-            .unwrap_or(i64::MAX),
-        table_max_read_capacity_units: i64::try_from(limits.per_table_max_rcu).unwrap_or(i64::MAX),
-        table_max_write_capacity_units: i64::try_from(limits.per_table_max_wcu).unwrap_or(i64::MAX),
+/// Returns `DynamoDbError` on validation failure.
+pub fn handle_describe_limits(
+    limits: &LimitsConfig,
+    _ctx: &OperationContext,
+) -> Result<DescribeLimitsOutput, DynamoDbError> {
+    use aws_sdk_dynamodb_server::model::PositiveLongObject;
+    let to_plo = |v: u64| {
+        i64::try_from(v)
+            .ok()
+            .and_then(|n| PositiveLongObject::try_from(n).ok())
     };
-    serialize_output(&output)
+    let output = DescribeLimitsOutput {
+        account_max_read_capacity_units: to_plo(limits.per_account_max_rcu),
+        account_max_write_capacity_units: to_plo(limits.per_account_max_wcu),
+        table_max_read_capacity_units: to_plo(limits.per_table_max_rcu),
+        table_max_write_capacity_units: to_plo(limits.per_table_max_wcu),
+    };
+    Ok(output)
 }

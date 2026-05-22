@@ -1125,12 +1125,18 @@ dependencies = [
 name = "extenddb-engine"
 version = "0.1.0"
 dependencies = [
+ "aws-sdk-dynamodb-server",
+ "aws-sdk-dynamodbstreams-server",
+ "aws-smithy-http-server",
  "base64 0.22.1",
+ "bytes",
  "crc32fast",
  "extenddb-core",
  "extenddb-storage",
  "hex",
  "hmac",
+ "http 1.4.0",
+ "http-body-util",
  "serde",
  "serde_json",
  "sha2",

@@ -66,8 +66,14 @@ pub use update_table::handle_update_table;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use aws_smithy_http_server::protocol::aws_json_10::AwsJson1_0;
+use aws_smithy_http_server::request::FromRequest;
+use aws_smithy_http_server::response::IntoResponse;
+use bytes::Bytes;
 use extenddb_core::error::DynamoDbError;
 use extenddb_core::limits::LimitsConfig;
+use http_body_util::{BodyExt, Full};
+use serde::Serialize;
 
 /// Check whether an operation name is recognized by the dispatch table.
 ///
@@ -116,13 +122,10 @@ pub fn is_known_operation(operation: &str) -> bool {
             | "RestoreTableToPointInTime"
     )
 }
-use serde::Serialize;
 
 /// Serialize an operation output to JSON, logging and sanitizing any serialization failure.
 ///
-/// All operation handlers should use this instead of raw `serde_json::to_value`
-/// with inline `.map_err(...)`. This ensures internal error details never leak
-/// to the client.
+/// Used by legacy handlers that still return `serde_json::Value` (e.g. import/export).
 pub(crate) fn serialize_output(
     output: &impl Serialize,
 ) -> Result<serde_json::Value, DynamoDbError> {
@@ -283,102 +286,255 @@ impl OperationContext {
     }
 }
 
+/// Build a minimal HTTP request with the given JSON body bytes for deserialization.
+///
+/// The AWS JSON 1.0 protocol only requires `Content-Type: application/x-amz-json-1.0`.
+/// The `accept_header_classifier` passes when there is no `Accept` header, so we
+/// omit it to avoid content negotiation failures.
+fn make_json_request(body: &[u8]) -> http::Request<Full<Bytes>> {
+    http::Request::builder()
+        .method("POST")
+        .uri("/")
+        .header("content-type", "application/x-amz-json-1.0")
+        .body(Full::new(Bytes::copy_from_slice(body)))
+        .expect("static request is valid")
+}
+
+/// Deserialize a typed input from raw JSON bytes using the generated `FromRequest` impl.
+async fn deser_input<T>(body: &[u8]) -> Result<T, DynamoDbError>
+where
+    T: FromRequest<AwsJson1_0, Full<Bytes>>,
+    <T as FromRequest<AwsJson1_0, Full<Bytes>>>::Rejection: std::fmt::Display,
+{
+    let request = make_json_request(body);
+    T::from_request(request).await.map_err(|e| {
+        let msg = e.to_string();
+        if msg.contains("validation")
+            || msg.contains("constraint")
+            || msg.contains("must not be null")
+            || msg.contains("must have length")
+        {
+            DynamoDbError::ValidationException(msg)
+        } else {
+            DynamoDbError::SerializationException(format!(
+                "Start of structure or map found where not expected: {msg}"
+            ))
+        }
+    })
+}
+
+/// Serialize a typed output to `serde_json::Value` using the generated `IntoResponse` impl.
+///
+/// Consumes the response body bytes, then parses them as JSON.
+async fn ser_output<T>(output: T) -> Result<serde_json::Value, DynamoDbError>
+where
+    T: IntoResponse<AwsJson1_0>,
+{
+    let response = IntoResponse::<AwsJson1_0>::into_response(output);
+    let body = response.into_body();
+    let collected = BodyExt::collect(body).await.map_err(|_| {
+        DynamoDbError::InternalServerError("Failed to collect response body".to_owned())
+    })?;
+    let bytes = collected.to_bytes();
+    serde_json::from_slice(&bytes).map_err(|e| {
+        tracing::error!(internal_error = %e, "failed to parse serialized response as JSON");
+        DynamoDbError::InternalServerError("Internal server error".to_owned())
+    })
+}
+
 /// Dispatch an operation by name.
 ///
 /// Returns the JSON response body and sideband metrics for the metrics collector.
 pub async fn dispatch(
     operation: &str,
-    body: serde_json::Value,
+    body: &[u8],
     ctx: &OperationContext,
     server_addr: &str,
 ) -> Result<DispatchResult, DynamoDbError> {
     match operation {
-        "CreateTable" => handle_create_table(body, ctx)
-            .await
-            .map(DispatchResult::body_only),
-        "DeleteTable" => handle_delete_table(body, ctx)
-            .await
-            .map(DispatchResult::body_only),
-        "DescribeTable" => handle_describe_table(body, ctx)
-            .await
-            .map(DispatchResult::body_only),
-        "ListTables" => handle_list_tables(body, ctx)
-            .await
-            .map(DispatchResult::body_only),
-        "UpdateTable" => handle_update_table(body, ctx)
-            .await
-            .map(DispatchResult::body_only),
-        "DescribeEndpoints" => {
-            handle_describe_endpoints(server_addr).map(DispatchResult::body_only)
+        "CreateTable" => {
+            let input = deser_input(body).await?;
+            let output = handle_create_table(input, ctx).await?;
+            ser_output(output).await.map(DispatchResult::body_only)
         }
-        "DescribeLimits" => handle_describe_limits(&ctx.limits).map(DispatchResult::body_only),
-        "PutItem" => handle_put_item(body, ctx).await,
-        "GetItem" => handle_get_item(body, ctx).await,
-        "DeleteItem" => handle_delete_item(body, ctx).await,
-        "UpdateItem" => handle_update_item(body, ctx).await,
-        "Query" => handle_query(body, ctx).await,
-        "Scan" => handle_scan(body, ctx).await,
-        "BatchGetItem" => handle_batch_get_item(body, ctx).await,
-        "BatchWriteItem" => handle_batch_write_item(body, ctx).await,
-        "TransactGetItems" => handle_transact_get_items(body, ctx).await,
-        "TransactWriteItems" => handle_transact_write_items(body, ctx).await,
-        "DescribeTimeToLive" => handle_describe_time_to_live(body, ctx)
-            .await
-            .map(DispatchResult::body_only),
-        "UpdateTimeToLive" => handle_update_time_to_live(body, ctx)
-            .await
-            .map(DispatchResult::body_only),
-        "TagResource" => handle_tag_resource(body, ctx)
-            .await
-            .map(DispatchResult::body_only),
-        "UntagResource" => handle_untag_resource(body, ctx)
-            .await
-            .map(DispatchResult::body_only),
-        "ListTagsOfResource" => handle_list_tags_of_resource(body, ctx)
-            .await
-            .map(DispatchResult::body_only),
-        "DescribeStream" => handle_describe_stream(body, ctx)
-            .await
-            .map(DispatchResult::body_only),
-        "ListStreams" => handle_list_streams(body, ctx)
-            .await
-            .map(DispatchResult::body_only),
-        "GetShardIterator" => handle_get_shard_iterator(body, ctx)
-            .await
-            .map(DispatchResult::body_only),
-        "GetRecords" => handle_get_records(body, ctx)
-            .await
-            .map(DispatchResult::body_only),
-        "ImportTable" => handle_import_table(body, ctx)
-            .await
-            .map(DispatchResult::body_only),
-        "ExportTableToPointInTime" => handle_export_table(body, ctx)
-            .await
-            .map(DispatchResult::body_only),
-        "CreateBackup" => backup::handle_create_backup(body, ctx)
-            .await
-            .map(DispatchResult::body_only),
-        "DescribeBackup" => backup::handle_describe_backup(body, ctx)
-            .await
-            .map(DispatchResult::body_only),
-        "ListBackups" => backup::handle_list_backups(body, ctx)
-            .await
-            .map(DispatchResult::body_only),
-        "DeleteBackup" => backup::handle_delete_backup(body, ctx)
-            .await
-            .map(DispatchResult::body_only),
-        "RestoreTableFromBackup" => backup::handle_restore_table_from_backup(body, ctx)
-            .await
-            .map(DispatchResult::body_only),
-        "DescribeContinuousBackups" => backup::handle_describe_continuous_backups(body, ctx)
-            .await
-            .map(DispatchResult::body_only),
-        "UpdateContinuousBackups" => backup::handle_update_continuous_backups(body, ctx)
-            .await
-            .map(DispatchResult::body_only),
-        "RestoreTableToPointInTime" => backup::handle_restore_table_to_point_in_time(body, ctx)
-            .await
-            .map(DispatchResult::body_only),
+        "DeleteTable" => {
+            let input = deser_input(body).await?;
+            let output = handle_delete_table(input, ctx).await?;
+            ser_output(output).await.map(DispatchResult::body_only)
+        }
+        "DescribeTable" => {
+            let input = deser_input(body).await?;
+            let output = handle_describe_table(input, ctx).await?;
+            ser_output(output).await.map(DispatchResult::body_only)
+        }
+        "ListTables" => {
+            let input = deser_input(body).await?;
+            let output = handle_list_tables(input, ctx).await?;
+            ser_output(output).await.map(DispatchResult::body_only)
+        }
+        "UpdateTable" => {
+            let input = deser_input(body).await?;
+            let output = handle_update_table(input, ctx).await?;
+            ser_output(output).await.map(DispatchResult::body_only)
+        }
+        "DescribeEndpoints" => {
+            let output = handle_describe_endpoints(server_addr)?;
+            ser_output(output).await.map(DispatchResult::body_only)
+        }
+        "DescribeLimits" => {
+            let output = handle_describe_limits(&ctx.limits, ctx)?;
+            ser_output(output).await.map(DispatchResult::body_only)
+        }
+        "PutItem" => {
+            let input = deser_input(body).await?;
+            let output = handle_put_item(input, ctx).await?;
+            ser_output(output).await.map(DispatchResult::body_only)
+        }
+        "GetItem" => {
+            let input = deser_input(body).await?;
+            let output = handle_get_item(input, ctx).await?;
+            ser_output(output).await.map(DispatchResult::body_only)
+        }
+        "DeleteItem" => {
+            let input = deser_input(body).await?;
+            let output = handle_delete_item(input, ctx).await?;
+            ser_output(output).await.map(DispatchResult::body_only)
+        }
+        "UpdateItem" => {
+            let input = deser_input(body).await?;
+            let output = handle_update_item(input, ctx).await?;
+            ser_output(output).await.map(DispatchResult::body_only)
+        }
+        "Query" => {
+            let input = deser_input(body).await?;
+            let output = handle_query(input, ctx).await?;
+            ser_output(output).await.map(DispatchResult::body_only)
+        }
+        "Scan" => {
+            let input = deser_input(body).await?;
+            let output = handle_scan(input, ctx).await?;
+            ser_output(output).await.map(DispatchResult::body_only)
+        }
+        "BatchGetItem" => {
+            let input = deser_input(body).await?;
+            let output = handle_batch_get_item(input, ctx).await?;
+            ser_output(output).await.map(DispatchResult::body_only)
+        }
+        "BatchWriteItem" => {
+            let input = deser_input(body).await?;
+            let output = handle_batch_write_item(input, ctx).await?;
+            ser_output(output).await.map(DispatchResult::body_only)
+        }
+        "TransactGetItems" => {
+            let input = deser_input(body).await?;
+            let output = handle_transact_get_items(input, ctx).await?;
+            ser_output(output).await.map(DispatchResult::body_only)
+        }
+        "TransactWriteItems" => {
+            let input = deser_input(body).await?;
+            let output = handle_transact_write_items(input, ctx).await?;
+            ser_output(output).await.map(DispatchResult::body_only)
+        }
+        "DescribeTimeToLive" => {
+            let input = deser_input(body).await?;
+            let output = handle_describe_time_to_live(input, ctx).await?;
+            ser_output(output).await.map(DispatchResult::body_only)
+        }
+        "UpdateTimeToLive" => {
+            let input = deser_input(body).await?;
+            let output = handle_update_time_to_live(input, ctx).await?;
+            ser_output(output).await.map(DispatchResult::body_only)
+        }
+        "TagResource" => {
+            let input = deser_input(body).await?;
+            let output = handle_tag_resource(input, ctx).await?;
+            ser_output(output).await.map(DispatchResult::body_only)
+        }
+        "UntagResource" => {
+            let input = deser_input(body).await?;
+            let output = handle_untag_resource(input, ctx).await?;
+            ser_output(output).await.map(DispatchResult::body_only)
+        }
+        "ListTagsOfResource" => {
+            let input = deser_input(body).await?;
+            let output = handle_list_tags_of_resource(input, ctx).await?;
+            ser_output(output).await.map(DispatchResult::body_only)
+        }
+        "DescribeStream" => {
+            let input = deser_input(body).await?;
+            let output = handle_describe_stream(input, ctx).await?;
+            ser_output(output).await.map(DispatchResult::body_only)
+        }
+        "ListStreams" => {
+            let input = deser_input(body).await?;
+            let output = handle_list_streams(input, ctx).await?;
+            ser_output(output).await.map(DispatchResult::body_only)
+        }
+        "GetShardIterator" => {
+            let input = deser_input(body).await?;
+            let output = handle_get_shard_iterator(input, ctx).await?;
+            ser_output(output).await.map(DispatchResult::body_only)
+        }
+        "GetRecords" => {
+            let input = deser_input(body).await?;
+            let output = handle_get_records(input, ctx).await?;
+            ser_output(output).await.map(DispatchResult::body_only)
+        }
+        "ImportTable" => {
+            let input_value: serde_json::Value =
+                serde_json::from_slice(body).unwrap_or(serde_json::Value::Null);
+            handle_import_table(input_value, ctx)
+                .await
+                .map(DispatchResult::body_only)
+        }
+        "ExportTableToPointInTime" => {
+            let input_value: serde_json::Value =
+                serde_json::from_slice(body).unwrap_or(serde_json::Value::Null);
+            handle_export_table(input_value, ctx)
+                .await
+                .map(DispatchResult::body_only)
+        }
+        "CreateBackup" => {
+            let input = deser_input(body).await?;
+            let output = backup::handle_create_backup(input, ctx).await?;
+            ser_output(output).await.map(DispatchResult::body_only)
+        }
+        "DescribeBackup" => {
+            let input = deser_input(body).await?;
+            let output = backup::handle_describe_backup(input, ctx).await?;
+            ser_output(output).await.map(DispatchResult::body_only)
+        }
+        "ListBackups" => {
+            let input = deser_input(body).await?;
+            let output = backup::handle_list_backups(input, ctx).await?;
+            ser_output(output).await.map(DispatchResult::body_only)
+        }
+        "DeleteBackup" => {
+            let input = deser_input(body).await?;
+            let output = backup::handle_delete_backup(input, ctx).await?;
+            ser_output(output).await.map(DispatchResult::body_only)
+        }
+        "RestoreTableFromBackup" => {
+            let input = deser_input(body).await?;
+            let output = backup::handle_restore_table_from_backup(input, ctx).await?;
+            ser_output(output).await.map(DispatchResult::body_only)
+        }
+        "DescribeContinuousBackups" => {
+            let input = deser_input(body).await?;
+            let output = backup::handle_describe_continuous_backups(input, ctx).await?;
+            ser_output(output).await.map(DispatchResult::body_only)
+        }
+        "UpdateContinuousBackups" => {
+            let input = deser_input(body).await?;
+            let output = backup::handle_update_continuous_backups(input, ctx).await?;
+            ser_output(output).await.map(DispatchResult::body_only)
+        }
+        "RestoreTableToPointInTime" => {
+            let input = deser_input(body).await?;
+            let output = backup::handle_restore_table_to_point_in_time(input, ctx).await?;
+            ser_output(output).await.map(DispatchResult::body_only)
+        }
         _ => Err(DynamoDbError::UnknownOperationException(String::new())),
     }
 }
+

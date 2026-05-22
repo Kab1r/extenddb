@@ -3,15 +3,14 @@
 
 //! `TagResource`, `UntagResource`, and `ListTagsOfResource` operation handlers.
 
+use aws_sdk_dynamodb_server::output::{TagResourceOutput, UntagResourceOutput};
 use extenddb_core::error::DynamoDbError;
 use extenddb_core::types::{
     ListTagsOfResourceInput, ListTagsOfResourceOutput, TagResourceInput, UntagResourceInput,
 };
-use serde_json::Value;
 
 use crate::OperationContext;
 use crate::sanitize_storage_error;
-use crate::serialize_output;
 
 /// Extract the table name from a `DynamoDB` table ARN.
 ///
@@ -72,26 +71,23 @@ async fn validate_resource_arn(arn: &str, ctx: &OperationContext) -> Result<(), 
 /// Returns `ValidationException` if the resource ARN is empty.
 /// Returns `InternalServerError` on storage failures.
 pub async fn handle_tag_resource(
-    body: Value,
+    input: TagResourceInput,
     ctx: &OperationContext,
-) -> Result<Value, DynamoDbError> {
-    let input: TagResourceInput = serde_json::from_value(body).map_err(crate::deserialize_error)?;
-
-    if input.resource_arn.is_empty() {
+) -> Result<TagResourceOutput, DynamoDbError> {
+    if input.resource_arn.as_str().is_empty() {
         return Err(DynamoDbError::ValidationException(
             "ResourceArn must not be empty".to_owned(),
         ));
     }
 
-    validate_resource_arn(&input.resource_arn, ctx).await?;
+    validate_resource_arn(input.resource_arn.as_str(), ctx).await?;
 
     ctx.storage
-        .tag_resource(&input.resource_arn, &input.tags)
+        .tag_resource(input.resource_arn.as_str(), &input.tags)
         .await
         .map_err(sanitize_storage_error)?;
 
-    // TagResource returns an empty body on success.
-    Ok(Value::Object(serde_json::Map::new()))
+    Ok(TagResourceOutput {})
 }
 
 /// Handle `UntagResource` — remove tags by key from a resource.
@@ -102,27 +98,29 @@ pub async fn handle_tag_resource(
 /// Returns `ValidationException` if the resource ARN is empty.
 /// Returns `InternalServerError` on storage failures.
 pub async fn handle_untag_resource(
-    body: Value,
+    input: UntagResourceInput,
     ctx: &OperationContext,
-) -> Result<Value, DynamoDbError> {
-    let input: UntagResourceInput =
-        serde_json::from_value(body).map_err(crate::deserialize_error)?;
-
-    if input.resource_arn.is_empty() {
+) -> Result<UntagResourceOutput, DynamoDbError> {
+    if input.resource_arn.as_str().is_empty() {
         return Err(DynamoDbError::ValidationException(
             "ResourceArn must not be empty".to_owned(),
         ));
     }
 
-    validate_resource_arn(&input.resource_arn, ctx).await?;
+    validate_resource_arn(input.resource_arn.as_str(), ctx).await?;
+
+    let tag_keys: Vec<String> = input
+        .tag_keys
+        .iter()
+        .map(|k| k.as_str().to_owned())
+        .collect();
 
     ctx.storage
-        .untag_resource(&input.resource_arn, &input.tag_keys)
+        .untag_resource(input.resource_arn.as_str(), &tag_keys)
         .await
         .map_err(sanitize_storage_error)?;
 
-    // UntagResource returns an empty body on success.
-    Ok(Value::Object(serde_json::Map::new()))
+    Ok(UntagResourceOutput {})
 }
 
 /// Handle `ListTagsOfResource` — list all tags for a resource.
@@ -133,29 +131,25 @@ pub async fn handle_untag_resource(
 /// Returns `ValidationException` if the resource ARN is empty.
 /// Returns `InternalServerError` on storage failures.
 pub async fn handle_list_tags_of_resource(
-    body: Value,
+    input: ListTagsOfResourceInput,
     ctx: &OperationContext,
-) -> Result<Value, DynamoDbError> {
-    let input: ListTagsOfResourceInput =
-        serde_json::from_value(body).map_err(crate::deserialize_error)?;
-
-    if input.resource_arn.is_empty() {
+) -> Result<ListTagsOfResourceOutput, DynamoDbError> {
+    if input.resource_arn.as_str().is_empty() {
         return Err(DynamoDbError::ValidationException(
             "ResourceArn must not be empty".to_owned(),
         ));
     }
 
-    validate_resource_arn(&input.resource_arn, ctx).await?;
+    validate_resource_arn(input.resource_arn.as_str(), ctx).await?;
 
     let tags = ctx
         .storage
-        .list_tags(&input.resource_arn)
+        .list_tags(input.resource_arn.as_str())
         .await
         .map_err(sanitize_storage_error)?;
 
-    let output = ListTagsOfResourceOutput {
-        tags,
+    Ok(ListTagsOfResourceOutput {
+        tags: Some(tags),
         next_token: None, // All tags returned in one page.
-    };
-    serialize_output(&output)
+    })
 }

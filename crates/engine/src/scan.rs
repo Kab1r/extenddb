@@ -5,23 +5,22 @@
 
 use std::collections::HashMap;
 
-use serde_json::Value;
-
+use aws_sdk_dynamodb_server::model::AttributeName;
 use extenddb_core::error::DynamoDbError;
 use extenddb_core::expression::{ExpressionMaps, parse_projection, tokenize_with_limit};
 use extenddb_core::types::{
-    IndexType, ScanInput, ScanOutput, Select, TableKeyInfo, extract_key, item_size_bytes,
+    ConditionalOperator, IndexType, ReturnConsumedCapacity, ScanInput, ScanOutput, Select,
+    TableKeyInfo, extract_key, item_size_bytes,
 };
+use extenddb_core::validation::{item_to_wire_map, wire_map_to_item};
 
 use crate::OperationContext;
 use crate::capacity_helpers;
 use crate::create_table::storage_err_to_dynamo;
 use crate::expression_helpers::{build_expression_maps, parse_optional_filter};
-use crate::index_helpers::{combined_lek_key_schema, validate_scan_exclusive_start_key};
+use crate::index_helpers::combined_lek_key_schema;
 use crate::legacy_filter::desugar_filter;
 use crate::read_helpers::apply_post_read;
-use crate::serialize_output;
-use crate::{DispatchMetrics, DispatchResult};
 
 /// Handle a `Scan` request.
 ///
@@ -33,14 +32,12 @@ use crate::{DispatchMetrics, DispatchResult};
 /// Returns `DynamoDbError` for validation failures, missing tables, or storage errors.
 #[allow(clippy::cast_possible_wrap)] // item counts won't exceed i64::MAX
 pub async fn handle_scan(
-    body: Value,
+    input: ScanInput,
     ctx: &OperationContext,
-) -> Result<DispatchResult, DynamoDbError> {
-    let input: ScanInput = serde_json::from_value(body).map_err(crate::deserialize_error)?;
-
+) -> Result<ScanOutput, DynamoDbError> {
     // P118: Fetch key_info first so we can use table_id for index lookup.
     let key_info = ctx
-        .table_key_info(&input.table_name)
+        .table_key_info(input.table_name.as_str())
         .await
         .map_err(storage_err_to_dynamo)?;
 
@@ -49,7 +46,7 @@ pub async fn handle_scan(
     let index_info = if let Some(ref idx_name) = input.index_name {
         Some(
             ctx.storage
-                .index_info_by_table_id(&key_info.table_id, idx_name)
+                .index_info_by_table_id(&key_info.table_id, idx_name.as_str())
                 .await
                 .map_err(storage_err_to_dynamo)?,
         )
@@ -68,8 +65,22 @@ pub async fn handle_scan(
         }
     }
 
+    // Convert PositiveIntegerObject to i32/i64 for comparison and storage calls.
+    let segment_i64 = input.segment.as_ref().map(|s| {
+        let v: i32 = s.clone().into();
+        v as i64
+    });
+    let total_segments_i64 = input.total_segments.as_ref().map(|s| {
+        let v: i32 = s.clone().into();
+        v as i64
+    });
+    let limit_i64 = input.limit.as_ref().map(|l| {
+        let v: i32 = l.clone().into();
+        v as i64
+    });
+
     // Validate Segment/TotalSegments — DynamoDB returns different messages per direction
-    match (input.segment, input.total_segments) {
+    match (segment_i64, total_segments_i64) {
         (Some(_), None) => {
             return Err(DynamoDbError::ValidationException(
                 "The TotalSegments parameter is required but was not present in the request when Segment parameter is present"
@@ -104,7 +115,7 @@ pub async fn handle_scan(
     }
 
     // Validate Limit >= 1
-    if let Some(limit) = input.limit {
+    if let Some(limit) = limit_i64 {
         if limit < 1 {
             return Err(DynamoDbError::ValidationException(format!(
                 "1 validation error detected: Value '{limit}' at 'limit' failed to satisfy constraint: Member must have value greater than or equal to 1"
@@ -143,7 +154,7 @@ pub async fn handle_scan(
     let has_atg = input
         .attributes_to_get
         .as_ref()
-        .is_some_and(|a| !a.is_empty());
+        .is_some_and(|a| !a.inner().is_empty());
 
     if has_pe && has_atg {
         return Err(DynamoDbError::ValidationException(
@@ -161,8 +172,13 @@ pub async fn handle_scan(
     // Parse FilterExpression or desugar legacy ScanFilter
     let (filter, filter_maps) = if let Some(ref sf) = input.scan_filter {
         if !sf.is_empty() {
-            let cond_op = input.conditional_operator.unwrap_or_default();
-            let (expr, fmaps) = desugar_filter(sf, cond_op)?;
+            // Convert HashMap<AttributeName, Condition> → HashMap<String, Condition>
+            let sf_str: HashMap<String, extenddb_core::types::Condition> = sf
+                .iter()
+                .map(|(k, v)| (k.as_str().to_owned(), v.clone()))
+                .collect();
+            let cond_op = input.conditional_operator.unwrap_or(ConditionalOperator::And);
+            let (expr, fmaps) = desugar_filter(&sf_str, cond_op)?;
             (Some(expr), Some(fmaps))
         } else {
             (
@@ -179,10 +195,11 @@ pub async fn handle_scan(
 
     // Parse ProjectionExpression or desugar legacy AttributesToGet
     let (effective_projection_str, extra_proj_names) = if input.projection_expression.is_some() {
-        (input.projection_expression.clone(), HashMap::new())
+        (input.projection_expression.clone(), HashMap::<String, AttributeName>::new())
     } else if let Some(ref attrs) = input.attributes_to_get {
-        let mut names_map = HashMap::new();
+        let mut names_map = HashMap::<String, AttributeName>::new();
         let placeholders: Vec<String> = attrs
+            .inner()
             .iter()
             .enumerate()
             .map(|(i, attr)| {
@@ -193,7 +210,7 @@ pub async fn handle_scan(
             .collect();
         (Some(placeholders.join(", ")), names_map)
     } else {
-        (None, HashMap::new())
+        (None, HashMap::<String, AttributeName>::new())
     };
 
     let projection = if let Some(ref proj_str) = effective_projection_str {
@@ -261,27 +278,37 @@ pub async fn handle_scan(
         if !extra_proj_names.is_empty() {
             for (k, v) in &extra_proj_names {
                 let stripped = k.strip_prefix('#').unwrap_or(k);
-                names.insert(stripped.to_owned(), v.clone());
+                names.insert(stripped.to_owned(), v.as_str().to_owned());
             }
         }
         ExpressionMaps::new(names, values)
     };
 
-    // Validate ExclusiveStartKey matches the key schema
-    if let Some(ref start_key) = input.exclusive_start_key {
-        validate_scan_exclusive_start_key(start_key, &key_info, index_info.as_ref())?;
-    }
+    // Validate and convert ExclusiveStartKey
+    let exclusive_start_key_item = input
+        .exclusive_start_key
+        .as_ref()
+        .map(|esk| {
+            let start_key_item = wire_map_to_item(esk);
+            crate::index_helpers::validate_scan_exclusive_start_key(
+                &start_key_item,
+                &key_info,
+                index_info.as_ref(),
+            )?;
+            Ok(start_key_item)
+        })
+        .transpose()?;
 
     // Scan storage
     let (raw_items, storage_last_key) = ctx
         .storage
         .scan(
             &scan_key_info,
-            input.limit,
-            input.exclusive_start_key.as_ref(),
-            input.segment,
-            input.total_segments,
-            input.index_name.as_deref(),
+            limit_i64,
+            exclusive_start_key_item.as_ref(),
+            segment_i64,
+            total_segments_i64,
+            input.index_name.as_ref().map(|n| n.as_str()),
         )
         .await
         .map_err(storage_err_to_dynamo)?;
@@ -319,27 +346,20 @@ pub async fn handle_scan(
     )?;
 
     let output = ScanOutput {
-        items: result.items,
-        count: result.count,
-        scanned_count: result.scanned_count,
-        last_evaluated_key: result.last_evaluated_key,
+        items: result.items.map(|items| {
+            items.into_iter().map(|i| item_to_wire_map(&i)).collect()
+        }),
+        count: result.count as i32,
+        scanned_count: result.scanned_count as i32,
+        last_evaluated_key: result.last_evaluated_key.map(|k| item_to_wire_map(&k)),
         consumed_capacity: capacity_helpers::read_capacity(
-            input.return_consumed_capacity,
-            &input.table_name,
+            input
+                .return_consumed_capacity
+                .unwrap_or(ReturnConsumedCapacity::None),
+            input.table_name.as_str(),
             rcu,
         ),
     };
 
-    let body = serialize_output(&output)?;
-    #[allow(clippy::cast_sign_loss)] // count is non-negative
-    Ok(DispatchResult {
-        body,
-        metrics: DispatchMetrics {
-            read_capacity_units: rcu,
-            returned_item_count: result.count as u64,
-            returned_bytes: pre_projection_bytes as u64,
-            index_name: input.index_name,
-            ..Default::default()
-        },
-    })
+    Ok(output)
 }
