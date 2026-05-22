@@ -341,3 +341,97 @@ fn set_intermediate_map_path_missing_fails() {
     let result = apply("SET a.b.c = :v", &mut item, HashMap::new(), values);
     assert!(result.is_err());
 }
+
+#[test]
+fn add_to_nested_number_creates_path_if_absent() {
+    // Exercises navigate_to_nested_map_or_create: myMap doesn't exist yet, so
+    // the helper must create the intermediate map and insert counter into it.
+    let mut item = BTreeMap::new();
+    item.insert("pk".into(), AttributeValue::S("key1".into()));
+    let mut values = HashMap::new();
+    values.insert("inc".into(), AttributeValue::N("5".into()));
+    apply("ADD myMap.counter :inc", &mut item, HashMap::new(), values).unwrap();
+    if let Some(AttributeValue::M(m)) = item.get("myMap") {
+        assert_eq!(
+            m.get(&an("counter")),
+            Some(&AttributeValue::N("5".into()))
+        );
+    } else {
+        panic!("Expected M at myMap");
+    }
+}
+
+#[test]
+fn add_to_nested_existing_number() {
+    // Exercises navigate_to_nested_map_or_create when the intermediate map
+    // already exists and the leaf attribute exists — should add to it.
+    let mut item = BTreeMap::new();
+    let mut stats = HashMap::new();
+    stats.insert(an("count"), AttributeValue::N("10".into()));
+    item.insert("stats".into(), AttributeValue::M(stats));
+    let mut values = HashMap::new();
+    values.insert("inc".into(), AttributeValue::N("3".into()));
+    apply("ADD stats.count :inc", &mut item, HashMap::new(), values).unwrap();
+    if let Some(AttributeValue::M(m)) = item.get("stats") {
+        assert_eq!(
+            m.get(&an("count")),
+            Some(&AttributeValue::N("13".into()))
+        );
+    } else {
+        panic!("Expected M at stats");
+    }
+}
+
+#[test]
+fn delete_from_nested_string_set() {
+    // Exercises navigate_to_nested_map for DELETE on a nested path.
+    let mut item = BTreeMap::new();
+    let mut my_map = HashMap::new();
+    my_map.insert(
+        an("tags"),
+        AttributeValue::Ss(vec!["a".to_owned(), "b".to_owned(), "c".to_owned()]),
+    );
+    item.insert("myMap".into(), AttributeValue::M(my_map));
+    let mut values = HashMap::new();
+    values.insert("rm".into(), AttributeValue::Ss(vec!["b".to_owned()]));
+    apply("DELETE myMap.tags :rm", &mut item, HashMap::new(), values).unwrap();
+    if let Some(AttributeValue::M(m)) = item.get("myMap") {
+        if let Some(AttributeValue::Ss(s)) = m.get(&an("tags")) {
+            assert_eq!(s.len(), 2);
+            assert!(s.contains(&"a".to_owned()));
+            assert!(s.contains(&"c".to_owned()));
+            assert!(!s.contains(&"b".to_owned()));
+        } else {
+            panic!("Expected Ss at myMap.tags");
+        }
+    } else {
+        panic!("Expected M at myMap");
+    }
+}
+
+#[test]
+fn add_to_string_set_dedupes() {
+    // Exercises the `if !merged.contains(item)` guard in compute_add_value
+    // that replaced the old BTreeSet-based dedup. "green" appears in both
+    // sides; the result must contain it exactly once.
+    let mut item = BTreeMap::new();
+    item.insert(
+        "colors".into(),
+        AttributeValue::Ss(vec!["red".to_owned(), "green".to_owned()]),
+    );
+    let mut values = HashMap::new();
+    values.insert(
+        "more".into(),
+        AttributeValue::Ss(vec!["green".to_owned(), "blue".to_owned()]),
+    );
+    apply("ADD colors :more", &mut item, HashMap::new(), values).unwrap();
+    if let Some(AttributeValue::Ss(s)) = item.get("colors") {
+        assert_eq!(s.iter().filter(|c| *c == "green").count(), 1);
+        assert!(s.contains(&"red".to_owned()));
+        assert!(s.contains(&"green".to_owned()));
+        assert!(s.contains(&"blue".to_owned()));
+        assert_eq!(s.len(), 3);
+    } else {
+        panic!("Expected Ss");
+    }
+}

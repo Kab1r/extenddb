@@ -196,7 +196,8 @@ fn apply_add(
     Ok(())
 }
 
-/// Compute the new value for an ADD operation.
+/// Compute the merged result of unioning `value` into `existing`; returns the
+/// new `AttributeValue` or an error if the operands are type-incompatible.
 fn compute_add_value(
     existing: Option<&AttributeValue>,
     value: AttributeValue,
@@ -370,6 +371,10 @@ fn navigate_to_nested_map_or_create<'a>(
     navigate_nested_or_create(current, &path[1..path.len() - 1], maps)
 }
 
+/// Recursive helper for `navigate_to_nested_map_or_create`. `intermediate`
+/// is the slice of path elements between the first (already consumed by the
+/// caller) and the leaf (also handled by the caller) — empty when `current`
+/// is already the target parent M map.
 fn navigate_nested_or_create<'a>(
     current: &'a mut AttributeValue,
     intermediate: &[PathElement],
@@ -428,6 +433,11 @@ fn navigate_to_nested_map<'a>(
     navigate_nested(current, &path[1..path.len() - 1], maps)
 }
 
+/// Recursive helper for `navigate_to_nested_map`. `intermediate` is the slice
+/// of path elements between the first (already consumed by the caller) and
+/// the leaf (also handled by the caller) — empty when `current` is already
+/// the target parent M map. Returns `Ok(None)` for any missing or
+/// type-mismatched step (DELETE is a no-op in those cases).
 fn navigate_nested<'a>(
     current: &'a mut AttributeValue,
     intermediate: &[PathElement],
