@@ -163,7 +163,7 @@ fn compare_values(
             };
             apply_op(ld.cmp(rd), op)
         }
-        (AttributeValue::B(l), AttributeValue::B(r)) => apply_op(l.cmp(r), op),
+        (AttributeValue::B(l), AttributeValue::B(r)) => apply_op(l.as_ref().cmp(r.as_ref()), op),
         // For non-orderable types, only equality is meaningful
         (l, r) if l == r => matches!(op, CompareOp::Eq | CompareOp::Le | CompareOp::Ge),
         _ => matches!(op, CompareOp::Ne),
@@ -256,7 +256,7 @@ fn evaluate_function(
                     Ok(s.starts_with(p.as_str()))
                 }
                 (Some(AttributeValue::B(s)), Some(AttributeValue::B(p))) => {
-                    Ok(s.starts_with(p.as_slice()))
+                    Ok(s.as_ref().starts_with(p.as_ref()))
                 }
                 _ => Ok(false),
             }
@@ -329,13 +329,13 @@ fn evaluate_size<'a>(
     };
     let sz = match v.as_ref() {
         AttributeValue::S(s) => s.encode_utf16().count(),
-        AttributeValue::B(b) => b.len(),
+        AttributeValue::B(b) => b.as_ref().len(),
         AttributeValue::N(n) => n.len(), // ASCII digits are 1 byte each, so len() == UTF-8 byte count
         AttributeValue::L(l) => l.len(),
         AttributeValue::M(m) => m.len(),
-        AttributeValue::SS(s) | AttributeValue::NS(s) => s.len(),
-        AttributeValue::BS(s) => s.len(),
-        AttributeValue::Bool(_) | AttributeValue::Null => {
+        AttributeValue::Ss(s) | AttributeValue::Ns(s) => s.len(),
+        AttributeValue::Bs(s) => s.len(),
+        AttributeValue::Bool(_) | AttributeValue::Null(_) => {
             return Err(DynamoDbError::ValidationException(
                 "Invalid ConditionExpression: size is not supported for this type".to_owned(),
             ));
@@ -351,12 +351,12 @@ fn attribute_type_code(val: &AttributeValue) -> &'static str {
         AttributeValue::N(_) => "N",
         AttributeValue::B(_) => "B",
         AttributeValue::Bool(_) => "BOOL",
-        AttributeValue::Null => "NULL",
+        AttributeValue::Null(_) => "NULL",
         AttributeValue::L(_) => "L",
         AttributeValue::M(_) => "M",
-        AttributeValue::SS(_) => "SS",
-        AttributeValue::NS(_) => "NS",
-        AttributeValue::BS(_) => "BS",
+        AttributeValue::Ss(_) => "SS",
+        AttributeValue::Ns(_) => "NS",
+        AttributeValue::Bs(_) => "BS",
     }
 }
 
@@ -369,9 +369,9 @@ fn attribute_type_code(val: &AttributeValue) -> &'static str {
 fn contains_check(container: &AttributeValue, operand: &AttributeValue) -> bool {
     match (container, operand) {
         (AttributeValue::S(s), AttributeValue::S(sub)) => s.contains(sub.as_str()),
-        (AttributeValue::SS(set), AttributeValue::S(val))
-        | (AttributeValue::NS(set), AttributeValue::N(val)) => set.contains(val),
-        (AttributeValue::BS(set), AttributeValue::B(val)) => set.contains(val),
+        (AttributeValue::Ss(set), AttributeValue::S(val))
+        | (AttributeValue::Ns(set), AttributeValue::N(val)) => set.contains(val),
+        (AttributeValue::Bs(set), AttributeValue::B(val)) => set.contains(val),
         (AttributeValue::L(list), val) => list.contains(val),
         _ => false,
     }

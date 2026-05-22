@@ -6,7 +6,9 @@
 //! Applies parsed `UpdateAction`s to an item, modifying it in place.
 //! Supports SET (with arithmetic and `if_not_exists`) and REMOVE.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, HashMap};
+
+use aws_sdk_dynamodb_server::model::AttributeName;
 
 use crate::error::DynamoDbError;
 use crate::types::AttributeValue;
@@ -164,7 +166,7 @@ fn evaluate_set_function(
 /// `DynamoDB` ADD semantics:
 /// - If the attribute doesn't exist and the value is a number, set it.
 /// - If the attribute exists and is a number, add the value to it.
-/// - If the value is a set (SS/NS/BS), union it with the existing set (or create it).
+/// - If the value is a set (Ss/Ns/Bs), union it with the existing set (or create it).
 ///
 /// Supports nested paths (e.g. `ADD myMap.counter :inc`).
 fn apply_add(
@@ -173,23 +175,41 @@ fn apply_add(
     value: AttributeValue,
     maps: &ExpressionMaps,
 ) -> Result<(), DynamoDbError> {
-    let target = navigate_to_parent_map_or_create(item, path, maps)?;
-    let attr_name = resolve_attr_name(
-        path.last()
-            .ok_or_else(|| DynamoDbError::ValidationException("Empty path in ADD".to_owned()))?,
-        maps,
-    )?;
-    let existing = target.get(&attr_name);
+    let last_element = path
+        .last()
+        .ok_or_else(|| DynamoDbError::ValidationException("Empty path in ADD".to_owned()))?;
 
-    let new_value = match (&existing, &value) {
+    if path.len() == 1 {
+        // Top-level attribute: item uses String keys
+        let attr_name = resolve_attr_name(last_element, maps)?;
+        let existing = item.get(&attr_name);
+        let new_value = compute_add_value(existing, value)?;
+        item.insert(attr_name, new_value);
+    } else {
+        // Nested path: navigate to parent M map, use AttributeName keys
+        let parent = navigate_to_nested_map_or_create(item, path, maps)?;
+        let attr_key = resolve_attr_name_key(last_element, maps)?;
+        let existing = parent.get(&attr_key);
+        let new_value = compute_add_value(existing, value)?;
+        parent.insert(attr_key, new_value);
+    }
+    Ok(())
+}
+
+/// Compute the new value for an ADD operation.
+fn compute_add_value(
+    existing: Option<&AttributeValue>,
+    value: AttributeValue,
+) -> Result<AttributeValue, DynamoDbError> {
+    match (existing, &value) {
         // Number or set: set if missing
         (
             None,
             AttributeValue::N(_)
-            | AttributeValue::SS(_)
-            | AttributeValue::NS(_)
-            | AttributeValue::BS(_),
-        ) => value,
+            | AttributeValue::Ss(_)
+            | AttributeValue::Ns(_)
+            | AttributeValue::Bs(_),
+        ) => Ok(value),
         // Number: add to existing
         (Some(AttributeValue::N(existing_n)), AttributeValue::N(add_n)) => {
             let ed: bigdecimal::BigDecimal = existing_n.parse().map_err(|_| {
@@ -198,33 +218,40 @@ fn apply_add(
             let ad: bigdecimal::BigDecimal = add_n.parse().map_err(|_| {
                 DynamoDbError::ValidationException("Invalid numeric value in expression".to_owned())
             })?;
-            AttributeValue::N((ed + ad).to_string())
+            Ok(AttributeValue::N((ed + ad).to_string()))
         }
-        // Set: union with existing
-        (Some(AttributeValue::SS(existing_set)), AttributeValue::SS(add_set)) => {
+        // String set: union with existing (deduplicate preserving order)
+        (Some(AttributeValue::Ss(existing_set)), AttributeValue::Ss(add_set)) => {
             let mut merged = existing_set.clone();
-            merged.extend(add_set.iter().cloned());
-            AttributeValue::SS(merged)
+            for item in add_set {
+                if !merged.contains(item) {
+                    merged.push(item.clone());
+                }
+            }
+            Ok(AttributeValue::Ss(merged))
         }
-        (Some(AttributeValue::NS(existing_set)), AttributeValue::NS(add_set)) => {
+        (Some(AttributeValue::Ns(existing_set)), AttributeValue::Ns(add_set)) => {
             let mut merged = existing_set.clone();
-            merged.extend(add_set.iter().cloned());
-            AttributeValue::NS(merged)
+            for item in add_set {
+                if !merged.contains(item) {
+                    merged.push(item.clone());
+                }
+            }
+            Ok(AttributeValue::Ns(merged))
         }
-        (Some(AttributeValue::BS(existing_set)), AttributeValue::BS(add_set)) => {
+        (Some(AttributeValue::Bs(existing_set)), AttributeValue::Bs(add_set)) => {
             let mut merged = existing_set.clone();
-            merged.extend(add_set.iter().cloned());
-            AttributeValue::BS(merged)
+            for item in add_set {
+                if !merged.contains(item) {
+                    merged.push(item.clone());
+                }
+            }
+            Ok(AttributeValue::Bs(merged))
         }
-        _ => {
-            return Err(DynamoDbError::ValidationException(
-                "An operand in the update expression has an incorrect data type".to_owned(),
-            ));
-        }
-    };
-
-    target.insert(attr_name, new_value);
-    Ok(())
+        _ => Err(DynamoDbError::ValidationException(
+            "An operand in the update expression has an incorrect data type".to_owned(),
+        )),
+    }
 }
 
 /// Apply a DELETE action to an item.
@@ -238,155 +265,196 @@ fn apply_delete(
     value: &AttributeValue,
     maps: &ExpressionMaps,
 ) -> Result<(), DynamoDbError> {
-    let Some(target) = navigate_to_parent_map(item, path, maps)? else {
-        return Ok(()); // Parent path doesn't exist — no-op
-    };
-    let attr_name = resolve_attr_name(
-        path.last()
-            .ok_or_else(|| DynamoDbError::ValidationException("Empty path in DELETE".to_owned()))?,
-        maps,
-    )?;
-    let Some(existing) = target.get(&attr_name) else {
-        return Ok(()); // No-op if attribute doesn't exist
-    };
+    let last_element = path
+        .last()
+        .ok_or_else(|| DynamoDbError::ValidationException("Empty path in DELETE".to_owned()))?;
 
-    let new_value = match (existing, value) {
-        (AttributeValue::SS(existing_set), AttributeValue::SS(remove_set)) => {
-            let remaining: BTreeSet<_> = existing_set.difference(remove_set).cloned().collect();
-            if remaining.is_empty() {
-                target.remove(&attr_name);
-                return Ok(());
+    if path.len() == 1 {
+        // Top-level attribute: item uses String keys
+        let attr_name = resolve_attr_name(last_element, maps)?;
+        let Some(existing) = item.get(&attr_name) else {
+            return Ok(()); // No-op if attribute doesn't exist
+        };
+        match compute_delete_value(existing, value)? {
+            Some(new_value) => {
+                item.insert(attr_name, new_value);
             }
-            AttributeValue::SS(remaining)
-        }
-        (AttributeValue::NS(existing_set), AttributeValue::NS(remove_set)) => {
-            let remaining: BTreeSet<_> = existing_set.difference(remove_set).cloned().collect();
-            if remaining.is_empty() {
-                target.remove(&attr_name);
-                return Ok(());
+            None => {
+                item.remove(&attr_name);
             }
-            AttributeValue::NS(remaining)
         }
-        (AttributeValue::BS(existing_set), AttributeValue::BS(remove_set)) => {
-            let remaining: BTreeSet<_> = existing_set.difference(remove_set).cloned().collect();
-            if remaining.is_empty() {
-                target.remove(&attr_name);
-                return Ok(());
+    } else {
+        // Nested path: navigate to parent M map (no-op if absent)
+        let Some(parent) = navigate_to_nested_map(item, path, maps)? else {
+            return Ok(()); // Parent path doesn't exist — no-op
+        };
+        let attr_key = resolve_attr_name_key(last_element, maps)?;
+        let Some(existing) = parent.get(&attr_key) else {
+            return Ok(()); // No-op if attribute doesn't exist
+        };
+        match compute_delete_value(existing, value)? {
+            Some(new_value) => {
+                parent.insert(attr_key, new_value);
             }
-            AttributeValue::BS(remaining)
+            None => {
+                parent.remove(&attr_key);
+            }
         }
-        _ => {
-            return Err(DynamoDbError::ValidationException(
-                "An operand in the update expression has an incorrect data type".to_owned(),
-            ));
-        }
-    };
-
-    target.insert(attr_name, new_value);
+    }
     Ok(())
 }
 
-/// Navigate a document path to the parent map of the leaf element, creating
-/// intermediate maps as needed. Used by ADD which must create the path if absent.
+/// Compute the new value for a DELETE (set-element-removal) operation.
 ///
-/// For a single-element path, returns the item itself.
-fn navigate_to_parent_map_or_create<'a>(
+/// Returns `None` if the resulting set is empty (caller should remove the attribute).
+fn compute_delete_value(
+    existing: &AttributeValue,
+    remove: &AttributeValue,
+) -> Result<Option<AttributeValue>, DynamoDbError> {
+    match (existing, remove) {
+        (AttributeValue::Ss(existing_set), AttributeValue::Ss(remove_set)) => {
+            let remaining: Vec<_> = existing_set
+                .iter()
+                .filter(|v| !remove_set.contains(*v))
+                .cloned()
+                .collect();
+            if remaining.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(AttributeValue::Ss(remaining)))
+            }
+        }
+        (AttributeValue::Ns(existing_set), AttributeValue::Ns(remove_set)) => {
+            let remaining: Vec<_> = existing_set
+                .iter()
+                .filter(|v| !remove_set.contains(*v))
+                .cloned()
+                .collect();
+            if remaining.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(AttributeValue::Ns(remaining)))
+            }
+        }
+        (AttributeValue::Bs(existing_set), AttributeValue::Bs(remove_set)) => {
+            let remaining: Vec<_> = existing_set
+                .iter()
+                .filter(|v| !remove_set.contains(*v))
+                .cloned()
+                .collect();
+            if remaining.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(AttributeValue::Bs(remaining)))
+            }
+        }
+        _ => Err(DynamoDbError::ValidationException(
+            "An operand in the update expression has an incorrect data type".to_owned(),
+        )),
+    }
+}
+
+/// Navigate a document path (depth >= 2) to the parent nested M map of the
+/// leaf element, creating intermediate maps as needed. Used by ADD.
+fn navigate_to_nested_map_or_create<'a>(
     item: &'a mut BTreeMap<String, AttributeValue>,
     path: &[PathElement],
     maps: &ExpressionMaps,
-) -> Result<&'a mut BTreeMap<String, AttributeValue>, DynamoDbError> {
-    if path.len() <= 1 {
-        return Ok(item);
-    }
+) -> Result<&'a mut HashMap<AttributeName, AttributeValue>, DynamoDbError> {
+    // path.len() >= 2 is guaranteed by the caller
     let first_name = resolve_attr_name(&path[0], maps)?;
-    let mut current = item
+    let current = item
         .entry(first_name)
-        .or_insert_with(|| AttributeValue::M(BTreeMap::new()));
-    for element in &path[1..path.len() - 1] {
-        match element {
-            PathElement::Attribute(_) => {
-                let name = resolve_attr_name(element, maps)?;
-                if let AttributeValue::M(map) = current {
-                    current = map
-                        .entry(name)
-                        .or_insert_with(|| AttributeValue::M(BTreeMap::new()));
-                } else {
-                    return Err(DynamoDbError::ValidationException(
-                        "The document path provided in the update expression is invalid for update"
-                            .to_owned(),
-                    ));
-                }
-            }
-            PathElement::Index(idx) => {
-                if let AttributeValue::L(list) = current {
-                    if *idx < list.len() {
-                        current = &mut list[*idx];
-                    } else {
-                        return Err(DynamoDbError::ValidationException(
-                            "The provided expression refers to an attribute that does not exist in the item"
-                                .to_owned(),
-                        ));
-                    }
-                } else {
-                    return Err(DynamoDbError::ValidationException(
-                        "The document path provided in the update expression is invalid for update"
-                            .to_owned(),
-                    ));
-                }
+        .or_insert_with(|| AttributeValue::M(HashMap::new()));
+
+    navigate_nested_or_create(current, &path[1..path.len() - 1], maps)
+}
+
+fn navigate_nested_or_create<'a>(
+    current: &'a mut AttributeValue,
+    intermediate: &[PathElement],
+    maps: &ExpressionMaps,
+) -> Result<&'a mut HashMap<AttributeName, AttributeValue>, DynamoDbError> {
+    if intermediate.is_empty() {
+        // current must be an M map — return it
+        match current {
+            AttributeValue::M(map) => return Ok(map),
+            _ => {
+                return Err(DynamoDbError::ValidationException(
+                    "The document path provided in the update expression is invalid for update"
+                        .to_owned(),
+                ));
             }
         }
     }
-    match current {
-        AttributeValue::M(map) => Ok(map),
+
+    match (&intermediate[0], current) {
+        (PathElement::Attribute(_), AttributeValue::M(map)) => {
+            let key = resolve_attr_name_key(&intermediate[0], maps)?;
+            let next = map
+                .entry(key)
+                .or_insert_with(|| AttributeValue::M(HashMap::new()));
+            navigate_nested_or_create(next, &intermediate[1..], maps)
+        }
+        (PathElement::Index(idx), AttributeValue::L(list)) => {
+            if *idx < list.len() {
+                navigate_nested_or_create(&mut list[*idx], &intermediate[1..], maps)
+            } else {
+                Err(DynamoDbError::ValidationException(
+                    "The provided expression refers to an attribute that does not exist in the item"
+                        .to_owned(),
+                ))
+            }
+        }
         _ => Err(DynamoDbError::ValidationException(
             "The document path provided in the update expression is invalid for update".to_owned(),
         )),
     }
 }
 
-/// Navigate a document path to the parent map of the leaf element without
-/// creating intermediate maps. Returns `None` if the path doesn't exist.
-/// Used by DELETE which is a no-op when the path is absent.
-fn navigate_to_parent_map<'a>(
+/// Navigate a document path (depth >= 2) to the parent nested M map of the
+/// leaf element without creating intermediates. Returns `None` if absent.
+/// Used by DELETE (no-op when path is absent).
+fn navigate_to_nested_map<'a>(
     item: &'a mut BTreeMap<String, AttributeValue>,
     path: &[PathElement],
     maps: &ExpressionMaps,
-) -> Result<Option<&'a mut BTreeMap<String, AttributeValue>>, DynamoDbError> {
-    if path.len() <= 1 {
-        return Ok(Some(item));
-    }
+) -> Result<Option<&'a mut HashMap<AttributeName, AttributeValue>>, DynamoDbError> {
+    // path.len() >= 2 is guaranteed by the caller
     let first_name = resolve_attr_name(&path[0], maps)?;
-    let Some(mut current) = item.get_mut(&first_name) else {
+    let Some(current) = item.get_mut(&first_name) else {
         return Ok(None);
     };
-    for element in &path[1..path.len() - 1] {
-        match element {
-            PathElement::Attribute(_) => {
-                let name = resolve_attr_name(element, maps)?;
-                if let AttributeValue::M(map) = current {
-                    let Some(next) = map.get_mut(&name) else {
-                        return Ok(None);
-                    };
-                    current = next;
-                } else {
-                    return Ok(None);
-                }
-            }
-            PathElement::Index(idx) => {
-                if let AttributeValue::L(list) = current {
-                    if *idx < list.len() {
-                        current = &mut list[*idx];
-                    } else {
-                        return Ok(None);
-                    }
-                } else {
-                    return Ok(None);
-                }
-            }
+    navigate_nested(current, &path[1..path.len() - 1], maps)
+}
+
+fn navigate_nested<'a>(
+    current: &'a mut AttributeValue,
+    intermediate: &[PathElement],
+    maps: &ExpressionMaps,
+) -> Result<Option<&'a mut HashMap<AttributeName, AttributeValue>>, DynamoDbError> {
+    if intermediate.is_empty() {
+        match current {
+            AttributeValue::M(map) => return Ok(Some(map)),
+            _ => return Ok(None),
         }
     }
-    match current {
-        AttributeValue::M(map) => Ok(Some(map)),
+
+    match (&intermediate[0], current) {
+        (PathElement::Attribute(_), AttributeValue::M(map)) => {
+            let key = resolve_attr_name_key(&intermediate[0], maps)?;
+            let Some(next) = map.get_mut(&key) else {
+                return Ok(None);
+            };
+            navigate_nested(next, &intermediate[1..], maps)
+        }
+        (PathElement::Index(idx), AttributeValue::L(list)) => {
+            if *idx < list.len() {
+                navigate_nested(&mut list[*idx], &intermediate[1..], maps)
+            } else {
+                Ok(None)
+            }
+        }
         _ => Ok(None),
     }
 }
@@ -414,7 +482,7 @@ fn set_path(
     // Navigate to the parent, then set the final element
     let current = item
         .entry(first_name)
-        .or_insert_with(|| AttributeValue::M(BTreeMap::new()));
+        .or_insert_with(|| AttributeValue::M(HashMap::new()));
 
     set_nested(current, &path[1..], value, maps)
 }
@@ -428,8 +496,8 @@ fn set_nested(
     if path.len() == 1 {
         match (&path[0], current) {
             (PathElement::Attribute(_), AttributeValue::M(map)) => {
-                let name = resolve_attr_name(&path[0], maps)?;
-                map.insert(name, value);
+                let key = resolve_attr_name_key(&path[0], maps)?;
+                map.insert(key, value);
             }
             (PathElement::Index(idx), AttributeValue::L(list)) => {
                 if *idx < list.len() {
@@ -450,8 +518,8 @@ fn set_nested(
 
     match (&path[0], current) {
         (PathElement::Attribute(_), AttributeValue::M(map)) => {
-            let name = resolve_attr_name(&path[0], maps)?;
-            match map.get_mut(&name) {
+            let key = resolve_attr_name_key(&path[0], maps)?;
+            match map.get_mut(&key) {
                 Some(entry) => set_nested(entry, &path[1..], value, maps),
                 None => Err(DynamoDbError::ValidationException(
                     "The document path provided in the update expression is invalid for update"
@@ -507,8 +575,8 @@ fn remove_nested(
     if path.len() == 1 {
         match (&path[0], current) {
             (PathElement::Attribute(_), AttributeValue::M(map)) => {
-                let name = resolve_attr_name(&path[0], maps)?;
-                map.remove(&name);
+                let key = resolve_attr_name_key(&path[0], maps)?;
+                map.remove(&key);
             }
             (PathElement::Index(idx), AttributeValue::L(list)) if *idx < list.len() => {
                 list.remove(*idx);
@@ -520,8 +588,8 @@ fn remove_nested(
 
     match (&path[0], current) {
         (PathElement::Attribute(_), AttributeValue::M(map)) => {
-            let name = resolve_attr_name(&path[0], maps)?;
-            if let Some(next) = map.get_mut(&name) {
+            let key = resolve_attr_name_key(&path[0], maps)?;
+            if let Some(next) = map.get_mut(&key) {
                 remove_nested(next, &path[1..], maps)?;
             }
         }
@@ -533,12 +601,23 @@ fn remove_nested(
     Ok(())
 }
 
-/// Resolve a path element to an attribute name string.
+/// Resolve a path element to a `String` attribute name (for top-level item BTreeMap).
 fn resolve_attr_name(
     element: &PathElement,
     maps: &ExpressionMaps,
 ) -> Result<String, DynamoDbError> {
     Ok(resolve_element_name(element, maps)?.into_owned())
+}
+
+/// Resolve a path element to an `AttributeName` key (for nested M HashMap).
+fn resolve_attr_name_key(
+    element: &PathElement,
+    maps: &ExpressionMaps,
+) -> Result<AttributeName, DynamoDbError> {
+    let s = resolve_element_name(element, maps)?.into_owned();
+    AttributeName::try_from(s).map_err(|e| {
+        DynamoDbError::ValidationException(format!("Invalid attribute name in path: {e}"))
+    })
 }
 
 /// Resolve a document path to a value reference.

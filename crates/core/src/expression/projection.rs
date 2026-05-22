@@ -6,7 +6,9 @@
 //! Parses a comma-separated list of document paths and applies them to an item,
 //! returning only the requested attributes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+
+use aws_sdk_dynamodb_server::model::AttributeName;
 
 use super::ast::PathElement;
 use super::resolver::{ExpressionMaps, resolve_element_name, resolve_path};
@@ -106,17 +108,22 @@ fn insert_nested(
     // For nested paths, we need to build the intermediate structure
     let entry = result
         .entry(top_name)
-        .or_insert_with(|| AttributeValue::M(BTreeMap::new()));
+        .or_insert_with(|| AttributeValue::M(HashMap::new()));
 
     let mut current = entry;
     for element in &path[1..path.len() - 1] {
         match element {
             PathElement::Attribute(name) => {
                 let resolved = super::resolver::resolve_name_ref(name, maps)?;
+                let key = AttributeName::try_from(resolved.into_owned()).map_err(|e| {
+                    DynamoDbError::ValidationException(format!(
+                        "Invalid attribute name in path: {e}"
+                    ))
+                })?;
                 if let AttributeValue::M(map) = current {
                     current = map
-                        .entry(resolved.into_owned())
-                        .or_insert_with(|| AttributeValue::M(BTreeMap::new()));
+                        .entry(key)
+                        .or_insert_with(|| AttributeValue::M(HashMap::new()));
                 } else {
                     return Ok(());
                 }
@@ -134,8 +141,11 @@ fn insert_nested(
     match &path[path.len() - 1] {
         PathElement::Attribute(name) => {
             let resolved = super::resolver::resolve_name_ref(name, maps)?;
+            let key = AttributeName::try_from(resolved.into_owned()).map_err(|e| {
+                DynamoDbError::ValidationException(format!("Invalid attribute name in path: {e}"))
+            })?;
             if let AttributeValue::M(map) = current {
-                map.insert(resolved.into_owned(), value.clone());
+                map.insert(key, value.clone());
             }
         }
         PathElement::Index(_) => {
@@ -150,6 +160,7 @@ fn insert_nested(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aws_sdk_dynamodb_server::model::AttributeName;
     use crate::expression::resolver::ExpressionMaps;
     use crate::expression::tokenizer::tokenize;
     use std::collections::HashMap;
@@ -165,10 +176,14 @@ mod tests {
         apply_projection(item, &paths, &maps)
     }
 
+    fn an(s: &str) -> AttributeName {
+        AttributeName::try_from(s.to_owned()).unwrap()
+    }
+
     fn sample_item() -> Item {
-        let mut inner = BTreeMap::new();
-        inner.insert("city".into(), AttributeValue::S("NYC".into()));
-        inner.insert("zip".into(), AttributeValue::S("10001".into()));
+        let mut inner = HashMap::new();
+        inner.insert(an("city"), AttributeValue::S("NYC".into()));
+        inner.insert(an("zip"), AttributeValue::S("10001".into()));
         let mut item = BTreeMap::new();
         item.insert("pk".into(), AttributeValue::S("key1".into()));
         item.insert("name".into(), AttributeValue::S("Alice".into()));
@@ -208,8 +223,8 @@ mod tests {
         let result = project("address.city", &item, HashMap::new()).unwrap();
         assert!(result.contains_key("address"));
         if let Some(AttributeValue::M(m)) = result.get("address") {
-            assert_eq!(m.get("city"), Some(&AttributeValue::S("NYC".into())));
-            assert!(!m.contains_key("zip")); // Only city projected
+            assert_eq!(m.get(&an("city")), Some(&AttributeValue::S("NYC".into())));
+            assert!(!m.contains_key(&an("zip"))); // Only city projected
         } else {
             panic!("Expected M");
         }

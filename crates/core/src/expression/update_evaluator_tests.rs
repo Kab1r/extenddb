@@ -2,10 +2,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+use aws_sdk_dynamodb_server::model::AttributeName;
 use crate::expression::resolver::ExpressionMaps;
 use crate::expression::tokenizer::tokenize;
 use crate::expression::update_parser::parse_update;
 use std::collections::HashMap;
+
+fn an(s: &str) -> AttributeName {
+    AttributeName::try_from(s.to_owned()).unwrap()
+}
 
 fn apply(
     expr_str: &str,
@@ -147,69 +152,64 @@ fn add_creates_number_if_absent() {
 #[test]
 fn add_to_string_set() {
     let mut item = BTreeMap::new();
-    let mut set = BTreeSet::new();
-    set.insert("red".into());
-    item.insert("colors".into(), AttributeValue::SS(set));
-    let mut add_set = BTreeSet::new();
-    add_set.insert("blue".into());
+    item.insert(
+        "colors".into(),
+        AttributeValue::Ss(vec!["red".to_owned()]),
+    );
     let mut values = HashMap::new();
-    values.insert("c".into(), AttributeValue::SS(add_set));
+    values.insert("c".into(), AttributeValue::Ss(vec!["blue".to_owned()]));
     apply("ADD colors :c", &mut item, HashMap::new(), values).unwrap();
-    if let Some(AttributeValue::SS(s)) = item.get("colors") {
-        assert!(s.contains("red"));
-        assert!(s.contains("blue"));
+    if let Some(AttributeValue::Ss(s)) = item.get("colors") {
+        assert!(s.contains(&"red".to_owned()));
+        assert!(s.contains(&"blue".to_owned()));
     } else {
-        panic!("Expected SS");
+        panic!("Expected Ss");
     }
 }
 
 #[test]
 fn delete_from_string_set() {
     let mut item = BTreeMap::new();
-    let mut set = BTreeSet::new();
-    set.insert("red".into());
-    set.insert("blue".into());
-    set.insert("green".into());
-    item.insert("colors".into(), AttributeValue::SS(set));
-    let mut rm_set = BTreeSet::new();
-    rm_set.insert("blue".into());
+    item.insert(
+        "colors".into(),
+        AttributeValue::Ss(vec!["red".to_owned(), "blue".to_owned(), "green".to_owned()]),
+    );
     let mut values = HashMap::new();
-    values.insert("rm".into(), AttributeValue::SS(rm_set));
+    values.insert("rm".into(), AttributeValue::Ss(vec!["blue".to_owned()]));
     apply("DELETE colors :rm", &mut item, HashMap::new(), values).unwrap();
-    if let Some(AttributeValue::SS(s)) = item.get("colors") {
-        assert!(s.contains("red"));
-        assert!(s.contains("green"));
-        assert!(!s.contains("blue"));
+    if let Some(AttributeValue::Ss(s)) = item.get("colors") {
+        assert!(s.contains(&"red".to_owned()));
+        assert!(s.contains(&"green".to_owned()));
+        assert!(!s.contains(&"blue".to_owned()));
     } else {
-        panic!("Expected SS");
+        panic!("Expected Ss");
     }
 }
 
 #[test]
 fn delete_all_elements_removes_attribute() {
     let mut item = BTreeMap::new();
-    let mut set = BTreeSet::new();
-    set.insert("only".into());
-    item.insert("tags".into(), AttributeValue::SS(set));
-    let mut rm_set = BTreeSet::new();
-    rm_set.insert("only".into());
+    item.insert(
+        "tags".into(),
+        AttributeValue::Ss(vec!["only".to_owned()]),
+    );
     let mut values = HashMap::new();
-    values.insert("rm".into(), AttributeValue::SS(rm_set));
+    values.insert("rm".into(), AttributeValue::Ss(vec!["only".to_owned()]));
     apply("DELETE tags :rm", &mut item, HashMap::new(), values).unwrap();
     assert!(!item.contains_key("tags"));
 }
 
 #[test]
 fn set_nested_path() {
-    let mut inner = BTreeMap::new();
-    inner.insert("city".into(), AttributeValue::S("old".into()));
+    let mut inner = HashMap::new();
+    inner.insert(an("city"), AttributeValue::S("old".into()));
     let mut item = BTreeMap::new();
     item.insert("address".into(), AttributeValue::M(inner));
     let mut values = HashMap::new();
     values.insert("v".into(), AttributeValue::S("NYC".into()));
     apply("SET address.city = :v", &mut item, HashMap::new(), values).unwrap();
     if let Some(AttributeValue::M(m)) = item.get("address") {
-        assert_eq!(m.get("city"), Some(&AttributeValue::S("NYC".into())));
+        assert_eq!(m.get(&an("city")), Some(&AttributeValue::S("NYC".into())));
     } else {
         panic!("Expected M");
     }
@@ -333,8 +333,8 @@ fn set_list_index_within_bounds_replaces() {
 #[test]
 fn set_intermediate_map_path_missing_fails() {
     let mut item = BTreeMap::new();
-    let mut inner = BTreeMap::new();
-    inner.insert("x".into(), AttributeValue::S("exists".into()));
+    let mut inner = HashMap::new();
+    inner.insert(an("x"), AttributeValue::S("exists".into()));
     item.insert("a".into(), AttributeValue::M(inner));
     let mut values = HashMap::new();
     values.insert("v".into(), AttributeValue::S("hello".into()));

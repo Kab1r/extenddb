@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+use aws_sdk_dynamodb_server::model::AttributeName;
 use crate::expression::parser::parse_condition;
 use crate::expression::resolver::ExpressionMaps;
 use crate::expression::tokenizer::tokenize;
@@ -268,8 +269,11 @@ fn attribute_type_check() {
 
 #[test]
 fn nested_map_path() {
-    let mut inner = BTreeMap::new();
-    inner.insert("city".into(), AttributeValue::S("NYC".into()));
+    let mut inner = HashMap::new();
+    inner.insert(
+        AttributeName::try_from("city".to_owned()).unwrap(),
+        AttributeValue::S("NYC".into()),
+    );
     let mut item = BTreeMap::new();
     item.insert("address".into(), AttributeValue::M(inner));
     let mut values = HashMap::new();
@@ -280,10 +284,10 @@ fn nested_map_path() {
 #[test]
 fn contains_in_string_set() {
     let mut item = BTreeMap::new();
-    let mut set = std::collections::BTreeSet::new();
-    set.insert("red".into());
-    set.insert("blue".into());
-    item.insert("colors".into(), AttributeValue::SS(set));
+    item.insert(
+        "colors".into(),
+        AttributeValue::Ss(vec!["red".to_owned(), "blue".to_owned()]),
+    );
     let mut values = HashMap::new();
     values.insert("c".into(), AttributeValue::S("red".into()));
     assert!(eval("contains(colors, :c)", &item, HashMap::new(), values).unwrap());

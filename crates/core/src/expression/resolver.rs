@@ -9,6 +9,8 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 
+use aws_sdk_dynamodb_server::model::AttributeName;
+
 use crate::error::DynamoDbError;
 use crate::types::AttributeValue;
 
@@ -155,9 +157,14 @@ pub fn resolve_path<'a>(
         match element {
             PathElement::Attribute(name) => {
                 let resolved = resolve_name_ref(name, maps)?;
+                // AttributeName::try_from can only fail if length > 65535 — treat as missing.
+                let key = match AttributeName::try_from(resolved.into_owned()) {
+                    Ok(k) => k,
+                    Err(_) => return Ok(None),
+                };
                 match current {
                     AttributeValue::M(map) => {
-                        current = match map.get(resolved.as_ref()) {
+                        current = match map.get(&key) {
                             Some(v) => v,
                             None => return Ok(None),
                         };
